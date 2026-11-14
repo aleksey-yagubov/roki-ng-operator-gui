@@ -13,7 +13,7 @@ from PySide6.QtTest import QTest
 
 from operator_gui.controller import Controller
 from roki_ng.parameters import Parameters
-from roki_ng.field_config import disk_model,line_model
+from roki_ng.localisation.field_config import disk_model,line_model
 
 
 def main():
