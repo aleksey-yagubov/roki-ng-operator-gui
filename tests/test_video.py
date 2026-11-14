@@ -74,11 +74,23 @@ class VideoTests(unittest.TestCase):
         self.assertFalse(self.manager.players)
         self.assertTrue(all(m['body']['limit'] == 1 for m in self.robot.requests if m['op'] == 'videostream.list'))
 
+    def test_embedded_subscription_without_catalog_or_external_view(self):
+        self.connect()
+        self.controller.control.acquire()
+        wait_until(lambda: self.controller.control.owns)
+        self.manager.watchEmbedded('stream')
+        wait_until(lambda: self.manager.reception('stream').get('active'))
+        self.assertFalse(self.controller.video_views.entries)
+        self.assertFalse(any(m['op'] == 'videostream.list' for m in self.robot.requests))
+        self.manager.unsubscribe('stream')
+        wait_until(lambda: any(m['op'] == 'videostream.unsubscribe' for m in self.robot.requests))
+        self.assertFalse(self.manager.reception('stream')['active'])
+
     def test_subscribe_auto_port_and_controls_preserved(self):
         self.manual()
         p = self.start()
         request = next(m for m in self.robot.requests if m['op'] == 'videostream.subscribe')
-        self.assertEqual(request['body'], dict(name='stream', rtp_port=p.port, lease_epoch=7))
+        self.assertEqual(request['body'], dict(name='stream', rtp_port=p.port))
         self.assertGreater(p.port, 0)
         self.assertIn('sensor_depth', self.manager.detail('stream')['controls'])
         self.assertEqual(len(self.controller.video_views.entries), 1)
@@ -115,8 +127,8 @@ class VideoTests(unittest.TestCase):
 
     def test_observer_subscribe_and_unsubscribe_preserves_other_receiver(self):
         self.manual()
-        self.robot.streams['stream'].update(state='running', run_id='other', ssrc=1234, receivers=1)
-        self.controller.control.lease = None
+        self.robot.streams['stream'].update(state='running', ssrc=1234, receivers=1)
+        self.controller.control._owned = False
         self.start()
         request = next(m for m in self.robot.requests if m['op'] == 'videostream.subscribe')
         self.assertNotIn('lease_epoch', request['body'])
@@ -127,7 +139,7 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(self.robot.streams['stream']['state'], 'running')
 
     def test_observer_cannot_start_stopped_output(self):
-        self.manual(); self.controller.control.lease = None
+        self.manual(); self.controller.control._owned = False
         self.manager.watch('stream', 0, 'avdec_h264')
         wait_until(lambda: not self.manager.pending)
         self.assertFalse(any(m['op'] == 'videostream.subscribe' for m in self.robot.requests))
@@ -145,7 +157,7 @@ class VideoTests(unittest.TestCase):
     def test_run_change_clears_image_and_requires_explicit_action(self):
         self.manual(); p = self.start()
         p.receiver.imageReady.emit(QImage(8,8,QImage.Format.Format_RGB32))
-        self.manager.inspect_result(dict(p.info, run_id='new'))
+        self.manager.inspect_result(dict(p.info, ssrc=987654))
         wait_until(lambda: not self.manager.pending)
         self.assertEqual(p.phase, 'stopped')
         self.assertIn('перезапущена', p.error)
@@ -180,6 +192,43 @@ class VideoTests(unittest.TestCase):
         self.manager.update('camera', 'max_fps', 100)
         self.assertIn('max_fps', self.manager.error)
 
+    def test_background_status_keeps_editors_enabled_and_cannot_undo_apply(self):
+        self.manual()
+        from copy import deepcopy
+        old = deepcopy(self.manager.detail('stream'))
+        applied = []
+        self.manager.settingApplied.connect(lambda *args: applied.append(args))
+        with patch.object(self.manager.session, 'request') as request:
+            self.manager.inspect('stream')
+            status_context = request.call_args.args[2]
+            self.assertTrue(self.manager.editable('stream', 'fps'))
+            self.assertNotIn('stream', self.manager.view['busyKeys'])
+            self.manager.update('stream', 'fps', '59.94')
+            update_context = request.call_args.args[2]
+            self.assertEqual(request.call_args.args[0], 'videostream.update')
+            self.assertFalse(self.manager.editable('stream', 'fps'))
+            catalog_items = [deepcopy(self.manager.detail(n)) for n in self.manager.names]
+            with patch.object(self.manager, 'pages') as pages:
+                self.manager.catalog()
+                catalog_loaded = pages.call_args.args[3]
+            updated = deepcopy(old)
+            updated['settings']['fps'] = 59.94
+            self.manager.response('videostream.update', updated, update_context)
+            catalog_loaded(catalog_items)
+            self.manager.response('videostream.status', old, status_context)
+        self.assertEqual(self.manager.detail('stream')['settings']['fps'], 59.94)
+        self.assertEqual(applied, [('stream', 'fps', 59.94)])
+        self.assertTrue(self.manager.editable('stream', 'fps'))
+
+    def test_failed_update_does_not_acknowledge_editor_draft(self):
+        self.manual()
+        applied = []
+        self.manager.settingApplied.connect(lambda *args: applied.append(args))
+        with patch.object(self.manager.session, 'request') as request:
+            self.manager.update('stream', 'fps', '59.94')
+            self.manager.failed('videostream.update', 'test failure', request.call_args.args[2])
+        self.assertEqual(applied, [])
+
     def test_timeout_reconciles_subscription_without_second_subscribe(self):
         self.manual()
         self.robot.drop_once.add('videostream.subscribe')
@@ -193,7 +242,7 @@ class VideoTests(unittest.TestCase):
     def test_reconnect_refreshes_without_restarting(self):
         self.manual(); self.start()
         before = sum(m['op']=='videostream.subscribe' for m in self.robot.requests)
-        self.manager.reset('new-boot')
+        self.manager.reset()
         wait_until(lambda: not self.manager.pending)
         self.assertTrue(self.manager.names)
         self.assertFalse(self.manager.view['active'])
@@ -223,14 +272,14 @@ class VideoTests(unittest.TestCase):
 
     def test_stop_clears_all_and_new_watch_gets_new_run(self):
         self.manual(); p = self.start()
-        previous = p.info['run_id']
+        previous = p.info['ssrc']
         self.robot.streams['stream']['receivers'] = 2
         self.manager.stop('stream')
         wait_until(lambda: not self.manager.pending)
         self.assertEqual(self.robot.streams['stream']['receivers'], 0)
         self.assertEqual(p.phase, 'stopped')
         self.start()
-        self.assertNotEqual(p.info['run_id'], previous)
+        self.assertNotEqual(p.info['ssrc'], previous)
 
     def test_view_manifest_restores_only_panels(self):
         views = self.controller.video_views
@@ -243,8 +292,10 @@ class VideoTests(unittest.TestCase):
     def test_h264_receiver_and_setting_validation(self):
         info = video_output('stream') | dict(rtp_port=5004)
         self.assertIn('appsink name=frames', receiver_description(info, 'avdec_h264', 30))
-        for fields in (dict(encoding_name='JPEG'), dict(payload_type=26), dict(clock_rate=100)):
-            with self.assertRaises(ValueError): receiver_description(info | fields, 'avdec_h264', 30)
+        self.assertIn('encoding-name=H264', receiver_description(info, 'avdec_h264', 30))
+        with self.assertRaises(ValueError): receiver_description(info, 'avdec_h265', 30)
+        self.assertIn('payload=(int)96,clock-rate=(int)90000', receiver_description(info, 'avdec_h264', 30))
+        with self.assertRaises(ValueError): receiver_description(info | {'ssrc': -1}, 'avdec_h264', 30)
         for value in ('nan', 'inf', '0'):
             with self.assertRaises(ValueError): setting_value(dict(type='float', min=1, max=60), value)
         with self.assertRaises(ValueError): setting_value(dict(type='int', choices=[8,10]), '9')

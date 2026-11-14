@@ -54,6 +54,11 @@ ScrollView {
                 + (root.detail.available === false ? " · " + (root.detail.reason || "Недоступен") : "")
             Layout.fillWidth: true; wrapMode: Text.Wrap
         }
+        Label {
+            text: "Смотрят: " + (root.detail.viewers || []).map(v => v.ip + ":" + v.port).join(", ")
+            visible: (root.detail.viewers || []).length > 0
+            Layout.fillWidth: true; wrapMode: Text.Wrap
+        }
         Flow {
             Layout.fillWidth: true; spacing: 6
             Button {
@@ -116,11 +121,19 @@ ScrollView {
                                 objectName: "videoSetting-" + modelData
                                 meta: parent.parent.meta
                                 initialValue: root.detail.settings?.[modelData]
+                                preserveDraft: true
                                 enabled: parent.parent.canEdit
                                 Layout.fillWidth: true
                                 Connections {
                                     target: root
-                                    function onSelectedChanged() { editor.reset() }
+                                    function onSelectedChanged() { Qt.callLater(editor.reset) }
+                                }
+                                Connections {
+                                    target: streams
+                                    function onSettingApplied(name, key, value) {
+                                        if (name === root.selected && key === modelData)
+                                            editor.resetValue(value)
+                                    }
                                 }
                             }
                             Button {

@@ -26,7 +26,7 @@ for codec, decoder, encoder, payloader in (
     sender = None
     try:
         worker.start(dict(decoder=decoder, latency=30,
-            info=dict(encoding_name=codec, payload_type=96, clock_rate=90000, ssrc=1234,
+            info=dict(ssrc=1234,
                       rtp_port=port)))
         if errors:
             raise RuntimeError(errors)

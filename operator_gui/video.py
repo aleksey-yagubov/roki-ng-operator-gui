@@ -10,6 +10,25 @@ RUNNING = ("starting", "running")
 TRANSITIONAL = ("inspecting", "preparing", "joining", "reconciling")
 
 
+def rtp_summary(stats):
+    labels = {"num-lost": "потери",
+              "num-late": "поздние", "num-duplicates": "дубли",
+              "avg-jitter": "джиттер"}
+    parts = []
+    for key in ("num-lost", "num-late", "num-duplicates", "avg-jitter"):
+        if key not in stats:
+            continue
+        value = stats[key]
+        if key == "avg-jitter" and isinstance(value, (int, float)):
+            value = f"{value / 1_000_000:.1f} мс"
+        elif isinstance(value, bool):
+            value = "да" if value else "нет"
+        elif isinstance(value, float):
+            value = f"{value:.2f}"
+        parts.append(f"{labels.get(key, key)} {value}")
+    return " · ".join(parts)
+
+
 def setting_value(meta, value):
     typed = scalar({k: v for k, v in meta.items() if k != "choices"}, value)
     if "choices" in meta and typed not in meta["choices"]:
@@ -30,6 +49,7 @@ class Player(QObject):
         self.generation = 0
         self.receiver = None
         self.stopping = False
+        self.open_view_on_join = True
         self.image = QImage()
         self.image_serial = 0
         self.last_image_at = 0.
@@ -46,6 +66,7 @@ class Player(QObject):
                     source=self.ident, decoder=self.decoder, port=self.port,
                     active=self.phase == "receiving", stopping=self.stopping, fps=self.media.get("fps"),
                     size=self.media.get("size", ""), frames=self.media.get("frames", 0),
+                    rtp=self.media.get("rtp", {}), rtpText=rtp_summary(self.media.get("rtp", {})),
                     stalled=self.media.get("stalled", False))
 
     @Slot(object)
@@ -94,6 +115,7 @@ class Streams(QObject):
     outputsChanged = Signal()
     receiversChanged = Signal()
     openView = Signal(str)
+    settingApplied = Signal(str, str, object)
 
     def __init__(self, session, control, log, parent=None):
         super().__init__(parent)
@@ -102,12 +124,12 @@ class Streams(QObject):
         self.names, self._outputs, self._receivers = [], [], []
         self.cleanup = set()
         self.serial = 0
+        self.revisions = {}
         self.error = ""
         self.capabilities = {}
         self.operations = set()
         self.watching = False
         self.selected = ""
-        self.boot_id = None
         self._connected = session.connected
         self._permissions = (session.connected, control.owns, bool(control.pending))
         self.changed.connect(self._sync_catalogs)
@@ -161,6 +183,8 @@ class Streams(QObject):
         if not self.session.connected or self.busy(key):
             return False
         self.serial += 1
+        if key in self.names:
+            self.revisions[key] = self.serial
         context = f"streams:{self.serial}"
         self.pending[context] = (key, success, failure)
         self.session.request(op, body, context)
@@ -217,6 +241,7 @@ class Streams(QObject):
     def catalog(self):
         if self.busy("catalog"):
             return
+        revisions = dict(self.revisions)
         def loaded(items):
             if not all(isinstance(s, dict) and isinstance(s.get("name"), str)
                        and isinstance(s.get("settings"), dict) and isinstance(s.get("controls"), dict)
@@ -227,6 +252,8 @@ class Streams(QObject):
                 raise ValueError("Повтор имени видеовыхода")
             self.names = names
             for s in items:
+                if revisions.get(s['name']) != self.revisions.get(s['name']):
+                    continue  # Do not overwrite an update with an older catalog read.
                 self.details[s["name"]] = self.details.get(s["name"], {}) | s
             for n in list(self.details):
                 if n not in names:
@@ -271,7 +298,7 @@ class Streams(QObject):
         if p and p.phase == "receiving":
             if result.get("state") not in RUNNING or not result.get("subscribed"):
                 p.close(result.get("error") or "Передача остановлена или подписка снята")
-            elif (result.get("run_id"), result.get("ssrc")) != (p.info.get("run_id"), p.info.get("ssrc")):
+            elif result.get("ssrc") != p.info.get("ssrc"):
                 p.close("Передача перезапущена. Нажмите «Смотреть» заново.")
                 self.unsubscribe(p.ident)
             else:
@@ -279,9 +306,16 @@ class Streams(QObject):
 
     @Slot(str)
     def inspect(self, name):
-        if name:
-            self.request("videostream.status", dict(name=name), name, self.inspect_result,
-                         lambda reason: self.status_failed(name, reason))
+        if name and not self.busy(name):
+            revision = self.revisions.get(name)
+            def received(result):
+                if revision == self.revisions.get(name):
+                    self.inspect_result(result)
+            def failed(reason):
+                if revision == self.revisions.get(name):
+                    self.status_failed(name, reason)
+            # Read-only polling must not disable editors or block Apply.
+            self.request("videostream.status", dict(name=name), 'status:'+name, received, failed)
 
     def status_failed(self, name, reason):
         p = self.players.get(name)
@@ -314,9 +348,10 @@ class Streams(QObject):
             return
         def updated(result):
             self.inspect_result(result)
+            self.settingApplied.emit(name, key, result.get('settings', {}).get(key, value))
             self.inspect(name)
         self.error = ""
-        self.request("videostream.update", dict(name=name, lease_epoch=self.control.lease,
+        self.request("videostream.update", dict(name=name,
                      settings={key: value}), name, updated, lambda reason: self.operation_failed(name, reason))
 
     def operation_failed(self, name, reason):
@@ -325,14 +360,23 @@ class Streams(QObject):
 
     @Slot(str, int, str)
     def watch(self, name, port, decoder):
-        if (name not in self.details or not self.view["supported"] or not self.session.connected
+        self._watch(name, port, decoder, open_view=True)
+
+    @Slot(str)
+    def watchEmbedded(self, name):
+        # Explicit status/subscribe; no catalogue visit or external view required.
+        self._watch(name, 0, 'avdec_h264', open_view=False)
+
+    def _watch(self, name, port, decoder, *, open_view):
+        if ((open_view and (name not in self.details or not self.view["supported"])) or not self.session.connected
                 or self.busy(name) or name in self.cleanup):
             return
         p = self.players.get(name)
         if p and p.stopping:
             return
         if p and p.phase == "receiving":
-            self.openView.emit(name)
+            if open_view:
+                self.openView.emit(name)
             return
         if p and p.phase in TRANSITIONAL:
             return
@@ -343,6 +387,7 @@ class Streams(QObject):
             return
         if p is None:
             p = self.players[name] = Player(self, name)
+        p.open_view_on_join = open_view
         p.generation += 1
         generation = p.generation
         p.phase, p.error, self.error = "inspecting", "", ""
@@ -388,8 +433,6 @@ class Streams(QObject):
         p.port = port
         generation = p.generation
         body = dict(name=p.ident, rtp_port=port)
-        if self.control.owns:
-            body["lease_epoch"] = self.control.lease
         # Apply settings explicitly via update; never overwrite shared settings
         # with an old draft during subscribe, including concurrent start races.
         p.phase = "joining"
@@ -400,7 +443,8 @@ class Streams(QObject):
             p.info = result
             if result["state"] in RUNNING and result.get("subscribed"):
                 p.phase = "receiving"
-                self.openView.emit(p.ident)
+                if p.open_view_on_join:
+                    self.openView.emit(p.ident)
             else:
                 self.receiver_error(p, result.get("error") or "Подписка не подтверждена")
             p.changed.emit()
@@ -443,7 +487,7 @@ class Streams(QObject):
     def stop(self, name):
         if not self.view["canManage"] or self.busy(name):
             return
-        self.request("videostream.stop", dict(name=name, lease_epoch=self.control.lease),
+        self.request("videostream.stop", dict(name=name),
                      name, self.inspect_result, lambda reason: self.operation_failed(name, reason))
 
     def poll(self):
@@ -456,11 +500,11 @@ class Streams(QObject):
                 self.inspect(name)
 
     def response(self, op, result, context):
-        if op == "system.status" and self.boot_id and result.get("boot_id") != self.boot_id:
-            self.reset(result.get("boot_id"))
-            return
         pending = self.pending.pop(context, None)
         if pending:
+            if pending[0] in self.names:
+                self.serial += 1
+                self.revisions[pending[0]] = self.serial
             try:
                 pending[1](result)
             except (KeyError, TypeError, ValueError, AttributeError) as exc:
@@ -485,11 +529,11 @@ class Streams(QObject):
         self.changed.emit()
 
     def welcome(self, body):
-        self.reset(body.get("boot_id"))
+        self.reset()
 
-    def reset(self, boot_id):
-        self.boot_id = boot_id
+    def reset(self):
         self.pending.clear()
+        self.revisions.clear()
         self.cleanup.clear()
         self.details, self.names, self.operations, self.capabilities = {}, [], set(), {}
         for p in self.players.values():

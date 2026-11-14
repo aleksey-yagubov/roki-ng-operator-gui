@@ -7,32 +7,41 @@ RowLayout {
     property var meta: ({})
     property var initialValue: undefined
     property bool commitOnFinish: false
+    property bool preserveDraft: false
+    property bool dirty: false
+    property string choicesSignature: JSON.stringify(meta.choices || [])
+    property var choiceValues: JSON.parse(choicesSignature)
     readonly property var value: meta.type === "object" ? objectEditor.value : meta.choices ? choice.currentText : meta.type === "bool" ? boolInput.checked : number.text
     signal edited(var value)
     function reset() {
-        if (meta.choices)
-            choice.currentIndex = Math.max(0, meta.choices.indexOf(initialValue))
-        else if (meta.type === "bool")
-            boolInput.checked = initialValue === true
-        else if (meta.type !== "object")
-            number.text = initialValue === undefined ? "" : String(initialValue)
+        resetValue(initialValue)
     }
-    onInitialValueChanged: { if (!commitOnFinish || !number.activeFocus) reset() }
+    function resetValue(v) {
+        dirty = false
+        if (meta.choices)
+            choice.currentIndex = Math.max(0, meta.choices.indexOf(v))
+        else if (meta.type === "bool")
+            boolInput.checked = v === true
+        else if (meta.type !== "object")
+            number.text = v === undefined ? "" : String(v)
+    }
+    onInitialValueChanged: { if (!(preserveDraft && dirty) && (!commitOnFinish || !number.activeFocus)) reset() }
     // params.get may precede params.describe; reset after the choice model binds.
-    onMetaChanged: { if (meta.choices) Qt.callLater(reset) }
+    onMetaChanged: { if (meta.choices) Qt.callLater(function() { if (!(preserveDraft && dirty)) reset() }) }
     Component.onCompleted: reset()
     ComboBox {
         id: choice
+        objectName: "valueChoice"
         visible: !!root.meta.choices
         Layout.fillWidth: true
-        model: root.meta.choices || []
-        onActivated: root.edited(currentText)
+        model: root.choiceValues
+        onActivated: { root.dirty = true; root.edited(currentText) }
     }
     CheckBox {
         id: boolInput
         visible: !root.meta.choices && root.meta.type === "bool"
         text: checked ? "Да" : "Нет"
-        onToggled: root.edited(checked)
+        onToggled: { root.dirty = true; root.edited(checked) }
     }
     TextField {
         id: number
@@ -41,7 +50,7 @@ RowLayout {
         Layout.fillWidth: true
         selectByMouse: true
         placeholderText: root.meta.type === "int" ? "Целое число" : "Значение"
-        onTextEdited: { if (!root.commitOnFinish) root.edited(text) }
+        onTextEdited: { root.dirty = true; if (!root.commitOnFinish) root.edited(text) }
         onEditingFinished: { if (root.commitOnFinish) root.edited(text) }
     }
     ObjectEditor {

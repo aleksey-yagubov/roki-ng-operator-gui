@@ -1,6 +1,5 @@
 """Local view manifest. No session, receiver creation or network operations."""
 import json
-import uuid
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
 
@@ -14,16 +13,18 @@ class VideoViews(QObject):
         super().__init__(parent)
         self.path = path
         self.items = []
+        self.next_id = 1
         try:
             data = json.loads(path.read_text())
             seen = set()
             for entry in data:
-                ident = str(uuid.UUID(entry["id"]))
+                ident = str(int(entry["id"]))
                 if ident not in seen:
                     self.items.append(dict(id=ident, stream=""))
                     seen.add(ident)
         except (OSError, ValueError, KeyError, TypeError):
             pass
+        self.next_id = max((int(e["id"]) for e in self.items), default=0) + 1
 
     @Property("QVariantList", notify=changed)
     def entries(self):
@@ -31,7 +32,8 @@ class VideoViews(QObject):
 
     @Slot(str, result=str)
     def add(self, stream=""):
-        ident = str(uuid.uuid4())
+        ident = str(self.next_id)
+        self.next_id += 1
         self.items = self.items + [dict(id=ident, stream=stream)]
         self.changed.emit()
         self.added.emit(ident)
@@ -68,11 +70,12 @@ class VideoViews(QObject):
     def restore(self):
         try:
             data = json.loads(self.path.read_text())
-            ids = list(dict.fromkeys(str(uuid.UUID(e["id"])) for e in data))
+            ids = list(dict.fromkeys(str(int(e["id"])) for e in data))
         except (OSError, ValueError, KeyError, TypeError):
             return False
         previous = {e["id"]: e for e in self.items}
         self.items = [previous.get(ident, dict(id=ident, stream="")) for ident in ids]
+        self.next_id = max(self.next_id, max((int(i) for i in ids), default=0) + 1)
         self.changed.emit()
         for ident in previous.keys() - set(ids):
             self.removed.emit(ident)
@@ -84,7 +87,7 @@ class VideoViews(QObject):
     @Slot(result=bool)
     def save(self):
         try:
-            # Only view identities persist: stream IDs belong to a robot session.
+            # Only view identities persist: subscriptions belong to the robot connection.
             temp = self.path.with_suffix(".tmp")
             temp.write_text(json.dumps([dict(id=e["id"]) for e in self.items]))
             temp.replace(self.path)

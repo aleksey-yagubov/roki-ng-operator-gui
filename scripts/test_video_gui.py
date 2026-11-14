@@ -110,11 +110,11 @@ def main():
                     wait_until(lambda: video.view["fps"] is not None and 25 < video.view["fps"] < 35, 5000)
                     assert not warnings, warnings
                     assert item.window() == window
-                    run_id = video.info["run_id"]
+                    ssrc = video.info["ssrc"]
                     before = video.image_serial
                     image_dock.setProperty("isFloating", True)
                     wait_until(lambda: item.window() != window and video.image_serial > before + 5)
-                    assert video.info["run_id"] == run_id
+                    assert video.info["ssrc"] == ssrc
                     assert item.window().grabWindow().save(str(output / f"{len(report['cycles'])}-floating.png"))
                     before = video.image_serial
                     image_dock.setProperty("isFloating", False)
@@ -124,7 +124,7 @@ def main():
                     wait_until(lambda: video.image_serial > before + 5)
                     QMetaObject.invokeMethod(image_dock, "open")
                     QMetaObject.invokeMethod(image_dock, "setAsCurrentTab")
-                    assert video.info["run_id"] == run_id
+                    assert video.info["ssrc"] == ssrc
                     frame = item.window().grabWindow()
                     assert frame.save(str(output / f"{len(report['cycles'])}-{codec}.png"))
                     report["cycles"].append(dict(codec=codec, decoder=decoder, fps=video.view["fps"], frames=video.view["frames"], size=video.view["size"]))
@@ -132,7 +132,7 @@ def main():
                     QMetaObject.invokeMethod(image_dock, 'forceClose')
                     before = video.image_serial
                     wait_until(lambda: video.image_serial > before + 5)
-                    assert video.info["run_id"] == run_id
+                    assert video.info["ssrc"] == ssrc
                     assert other.property("source") == item.property("source")
                     assert len([p for p in manager.players.values() if p.phase == "receiving"]) == 1
                     manager.unsubscribe(ident)

@@ -9,21 +9,19 @@ from PySide6.QtGui import QImage
 
 
 def receiver_description(info, decoder, latency):
-    codec = info["encoding_name"]
-    choices = {"H264": ("vah264dec", "avdec_h264")}
-    if codec not in choices or decoder not in choices[codec]:
-        raise ValueError("Декодер не соответствует кодеку")
-    pt = int(info["payload_type"])
+    if decoder not in ('vah264dec', 'avdec_h264'):
+        raise ValueError("Требуется декодер H.264")
+    pt = 96  # Fixed H.264/RTP contract; not repeated in stream status.
     ssrc = info.get("ssrc")
     if ssrc is not None: ssrc = int(ssrc)
-    if pt != 96 or info.get("clock_rate") != 90000 or (ssrc is not None and not 0 <= ssrc < 2**32) or not 0 <= latency <= 1000:
+    if (ssrc is not None and not 0 <= ssrc < 2**32) or not 0 <= latency <= 1000:
         raise ValueError("Некорректные параметры RTP")
     ssrc_caps = f",ssrc=(uint){ssrc}" if ssrc is not None else ""
     tail = ("videoconvert ! video/x-raw,format=RGBA ! appsink name=frames "
             "sync=false max-buffers=1 drop=true emit-signals=true")
     return (f'udpsrc name=network close-socket=false caps="application/x-rtp,media=video,'
-            f'encoding-name={codec},payload=(int){pt},clock-rate=(int)90000{ssrc_caps}" '
-            f'! rtpjitterbuffer latency={latency} drop-on-latency=true '
+            f'encoding-name=H264,payload=(int){pt},clock-rate=(int)90000{ssrc_caps}" '
+            f'! rtpjitterbuffer name=jitter latency={latency} drop-on-latency=true '
             f'! rtph264depay ! h264parse ! {decoder} name=decoder ! {tail}')
 
 
@@ -152,7 +150,11 @@ class MediaWorker(QObject):
         if caps and not caps.is_empty():
             structure = caps.get_structure(0)
             size = f"{structure.get_value('width')}x{structure.get_value('height')}"
-        self.status.emit(dict(frames=frames, fps=self.fps, size=size, stalled=now - self.last_frame_at > 3))
+        stats = self.pipeline.get_by_name("jitter").get_property("stats")
+        rtp = {stats.nth_field_name(i): stats.get_value(stats.nth_field_name(i))
+               for i in range(stats.n_fields())} if stats is not None else {}
+        self.status.emit(dict(frames=frames, fps=self.fps, size=size,
+                              stalled=now - self.last_frame_at > 3, rtp=rtp))
 
     @Slot()
     def stop(self):

@@ -46,7 +46,7 @@ try:
  wait_until(lambda:ident in v.players and v.players[ident].phase=='receiving',8000)
  p=v.players[ident]
  assert p.info['subscribed'] and p.port>0
- before=p.info['run_id']
+ before=p.info['ssrc']
  view=c.video_views.add(ident);c.video_views.remove(view)
  assert p.phase=='receiving'
  c.control.release();wait_until(lambda:not c.control.owns and not c.control.pending)
@@ -54,7 +54,7 @@ try:
  v.unsubscribe(ident);wait_until(lambda:p.phase=='stopped' and not v.pending)
  c.control.acquire();wait_until(lambda:c.control.owns and not c.control.pending)
  v.watch(ident,0,'avdec_h264');wait_until(lambda:p.phase=='receiving',8000)
- assert p.info['run_id']!=before
+ assert p.info['ssrc']!=before
  c.camera.refresh();wait_until(lambda:not c.camera.pending,10000)
  assert len(c.camera.keys)==6,c.camera.notice
  c.camera.edit('camera.exposure_us',7000)
@@ -62,7 +62,7 @@ try:
  assert c.camera.drafts['camera.exposure_us']==7000
  c.camera.apply(True);wait_until(lambda:not c.control.pending)
  assert c.camera.values['camera.exposure_us']==7000 and not c.camera.drafts
- print('PASS real simulated supervisor: named outputs, receiver-before-subscribe, lease release, unsubscribe, restart run_id, ISP apply/save',flush=True)
+ print('PASS real simulated supervisor: named outputs, receiver-before-subscribe, lease release, unsubscribe, restart ssrc, ISP apply/save',flush=True)
 finally:
  c.shutdown()
  process.terminate()
