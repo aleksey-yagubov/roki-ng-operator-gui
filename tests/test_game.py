@@ -72,7 +72,7 @@ class GameTests(unittest.TestCase):
 
     def test_roles_start_stop_keep_lease_and_unblock_manual(self):
         self.manual()
-        for role in ('FIRA_penalty_Goalkeeper', 'forward', 'ball_kick_test', 'simple_football'):
+        for role in ('FIRA_penalty_Goalkeeper', 'forward', 'ball_kick_test', 'simple_football', 'simple_goalkeeper'):
             self.game.start(role, 'left', 2.)
             wait_until(lambda: self.game.view['running'] and self.control.mode == 'GAME')
             self.assertTrue(self.control.owns)
@@ -150,11 +150,11 @@ class GameTests(unittest.TestCase):
         self.assertEqual(self.game.view['error'], 'Body unavailable')
 
     def test_fake_rejects_fractional_wire_delay(self):
-        self.robot.owner = self.robot.session
+        self.robot.client = ('127.0.0.1', 9999)
+        self.robot.owner = self.robot.client[0]
         self.robot.mode = 'MANUAL'
         with self.assertRaises(AssertionError):
-            self.robot._result('game.start', dict(lease_epoch=self.robot.lease,
-                strategy='FIRA_penalty_Goalkeeper', delay_seconds=2.0))
+            self.robot._result('game.start', dict(strategy='FIRA_penalty_Goalkeeper', delay_seconds=2.0))
 
     def test_game_timeout_allows_finite_job_cleanup(self):
         from operator_gui.transport import Transport

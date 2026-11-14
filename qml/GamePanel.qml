@@ -51,12 +51,27 @@ ScrollView {
         }
         SelectableLabel { text: "Запуск включает движения. Стартовый манёвр center настраивается через params: game.forward.kick_off_ride. Повторный ввод — после готовности Pick up."; wrapMode: Text.Wrap; Layout.fillWidth: true }
         RowLayout {
-            ComboBox { id: role; objectName: "gameRole"; model: ["FIRA_penalty_Goalkeeper", "forward", "ball_kick_test", "simple_football"] }
-            ComboBox { id: entry; objectName: "gameEntry"; model: ["center", "left", "right"]; enabled: role.currentText === "forward" || role.currentText === "simple_football" }
+            ComboBox { id: role; objectName: "gameRole"; model: ["FIRA_penalty_Goalkeeper", "forward", "ball_kick_test", "simple_football", "danger_football", "simple_goalkeeper"] }
+            ComboBox { id: entry; objectName: "gameEntry"; model: ["center", "left", "right"]; enabled: ["forward", "simple_football", "danger_football"].indexOf(role.currentText) >= 0 }
+        }
+        SelectableLabel {
+            visible: role.currentText === "simple_goalkeeper"
+            text: "Экспериментальный вратарь без одометрии: боковые прыжки, непрерывный детектор мяча, краткий осмотр чужих ворот поднятой головой. Поставьте по центру своих ворот лицом в поле. Не гарантирует удержание между стойками. Вперёд не ходит, не бьёт."
+            Layout.fillWidth: true; wrapMode: Text.Wrap
+        }
+        SelectableLabel {
+            visible: role.currentText === "danger_football"
+            text: "DANGER: подход как Ball approach and kick. С 350 мм — только прыжки, фиксированная нога, до 15 прыжков на попытку. После удара продолжает игру. Left/right — ввод вперёд. Ворота НЕ проверяются — может забить в свои! Без kickoff и локализации."
+            color: "#c03020"; Layout.fillWidth: true; wrapMode: Text.Wrap
+        }
+        ComboBox {
+            id: kickDirection; objectName: "gameKickDirection"
+            visible: role.currentText === "danger_football"
+            model: ["Straight", "Kick left 30°", "Kick right 30°", "Kickoff left 60°"]
         }
         SelectableLabel {
             visible: role.currentText === "simple_football"
-            text: "Simple football: без карты и одометрии. Left/right: ввод вперёд. Немедленный center: kickoff на 60° вбок, до 30 с. Задержка отключает kickoff. Прыжки с 250 мм, до 15 на попытку."
+            text: "Simple football: без карты и одометрии. Left/right: ввод вперёд. Немедленный center: kickoff на 60° вбок, до 30 с. Задержка отключает kickoff. Подход как в тесте; с 350 мм только прыжковая доводка, до 15 на попытку. Ворота проверяются перед ударом."
             Layout.fillWidth: true; wrapMode: Text.Wrap
         }
         SelectableLabel {
@@ -70,7 +85,7 @@ ScrollView {
         }
         Flow {
             Layout.fillWidth: true; spacing: 6
-            Button { objectName: "gameStart"; text: game.view.pickupReady ? "Повторный ввод" : "Запустить игру"; enabled: game.view.canStart; onClicked: game.start(role.currentText, entry.currentText, delay.value) }
+            Button { objectName: "gameStart"; text: game.view.pickupReady ? "Повторный ввод" : "Запустить игру"; enabled: game.view.canStart; onClicked: game.start(role.currentText, entry.currentText, delay.value, ["straight", "left", "right", "kickoff_left"][kickDirection.currentIndex]) }
             Button { objectName: "gamePause"; text: "Пауза"; enabled: game.view.canPause; onClicked: game.pause() }
             Button { objectName: "gameResume"; text: "Продолжить"; enabled: game.view.canResume; onClicked: game.resume() }
             Button { objectName: "gamePickup"; text: "Pick up"; enabled: game.view.canPickup; onClicked: game.pickup() }

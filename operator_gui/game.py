@@ -91,15 +91,20 @@ class Game(QObject):
                              manual=False, job=False, context='game:visual-setting')
 
     @Slot(str, str, float)
-    def start(self, strategy='FIRA_penalty_Goalkeeper', entry='center', delay_seconds=0.):
+    @Slot(str, str, float, str)
+    def start(self, strategy='FIRA_penalty_Goalkeeper', entry='center', delay_seconds=0., kick_direction='straight'):
         body = dict(strategy=strategy)
-        if strategy in ('forward', 'simple_football'):
+        if strategy == 'danger_football':
+            body['kick_direction'] = kick_direction
+        if strategy in ('forward', 'simple_football', 'danger_football'):
             body['entry'] = entry
         if (isinstance(delay_seconds, bool) or not math.isfinite(delay_seconds)
                 or not float(delay_seconds).is_integer() or not 0 <= delay_seconds <= 30):
             self.error = 'Задержка должна быть целым числом от 0 до 30 секунд.'
-        elif strategy not in ('forward', 'FIRA_penalty_Goalkeeper', 'ball_kick_test', 'simple_football') or entry not in ('center', 'left', 'right'):
+        elif strategy not in ('forward', 'FIRA_penalty_Goalkeeper', 'ball_kick_test', 'simple_football', 'danger_football', 'simple_goalkeeper') or entry not in ('center', 'left', 'right'):
             self.error = 'Неизвестная роль или место ввода.'
+        elif kick_direction not in ('straight', 'left', 'right', 'kickoff_left'):
+            self.error = 'Неизвестное направление удара.'
         elif not self.view['canStart']:
             self.error = self.view['blockedReason'] or 'Запуск сейчас недоступен.'
         elif self.control.command('game.start', body | dict(delay_seconds=int(delay_seconds)),
