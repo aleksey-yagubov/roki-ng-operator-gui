@@ -123,6 +123,7 @@ class Control(QObject):
                     error=self.error, pan=self.pan, tilt=self.tilt,
                     jobOperation=self.job.get("operation", "Нет задания"),
                     jobStatus=self.job.get("status", ""), jobProgress=str(self.job.get("progress", "")),
+                    job=dict(self.job),
                     jobReason=str(self.job.get("reason") or ""), jobStage=str(self.job.get("stage", "")))
 
     @Slot()
@@ -506,6 +507,8 @@ class Control(QObject):
         elif result.get("job_id") and result.get("accepted"):
             if result["job_id"] != self.job.get("job_id"):
                 self.job = dict(job_id=result["job_id"], operation=op, status="accepted")
+            if op == 'test.start':
+                self.job.update({key: result[key] for key in ('test', 'progress') if key in result})
         if was_moving and not self.moving:
             self._invalidate_head()
         if was_manual != self.view["manual"]:
