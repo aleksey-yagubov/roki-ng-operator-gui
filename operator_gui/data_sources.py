@@ -18,6 +18,8 @@ def fields(value):
         if depth < 6 and isinstance(node, (dict, list)) and node:
             items = node.items() if isinstance(node, dict) else enumerate(node)
             for key, child in items:
+                if isinstance(node, list) and path.endswith("rpy_rad") and len(node) == 3:
+                    key = ("roll", "pitch", "yaw")[key]
                 visit(f"{path}.{key}" if path else str(key), child, depth + 1)
         else:
             text = ("да" if node else "нет") if type(node) is bool else "нет данных" if node is None else (

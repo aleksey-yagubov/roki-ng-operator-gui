@@ -22,6 +22,15 @@ class ControlTests(unittest.TestCase):
         wait_until(lambda: c.headUi["known"])
         return c
 
+    def test_revocation_and_heartbeat_update_control_button(self):
+        c = self.manual()
+        c.notification("control.revoked", {"reason": "operator_takeover"})
+        self.assertFalse(c.owns)
+        c._response("session.heartbeat", {"state": "MANUAL", "owner": self.controller.transport.operator_ip}, "")
+        self.assertTrue(c.owns)
+        c._response("session.heartbeat", {"state": "MANUAL", "owner": None}, "")
+        self.assertFalse(c.owns)
+
     def test_explicit_lease_and_no_motion_backlog(self):
         c = self.manual()
         c.pose("base_stand")
@@ -88,7 +97,7 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(c.held)
         self.assertFalse(c.view["manual"])
         self.assertEqual(self.robot.jobs[ident]["status"], "cancelled")
-        self.assertEqual(self.robot.owner, self.robot.session)
+        self.assertEqual(self.robot.owner, self.robot.client[0])
         c.enterManual()
         wait_until(lambda: c.view["manual"] and not c.pending)
         self.assertFalse(c.held)
@@ -111,7 +120,7 @@ class ControlTests(unittest.TestCase):
                     wait_until(lambda: c.moving and not c.pending)
                     request = [m for m in self.robot.requests if m["op"] == "motion.jump"][-1]
                     self.assertEqual(request["body"], dict(direction=direction, fraction=1.0,
-                                                          crouch=crouch, lease_epoch=7))
+                                                          crouch=crouch))
                     c.stop(True)
                     wait_until(lambda: not c.moving and not c.pending)
 
@@ -147,7 +156,7 @@ class ControlTests(unittest.TestCase):
                 action()
                 wait_until(lambda: c.moving and not c.pending)
                 request = [m for m in self.robot.requests if m["op"] == op][-1]
-                self.assertEqual(request["body"], dict(args, lease_epoch=7))
+                self.assertEqual(request["body"], dict(args))
                 before = sum(m["op"].startswith("motion.") for m in self.robot.requests)
                 c.getUp()
                 c.splits("big")
@@ -168,7 +177,7 @@ class ControlTests(unittest.TestCase):
         self.controller.startTest("run_test", {"mode": "short", "cycles": 90, "right_leg": False})
         wait_until(lambda: c.moving)
         start = next(m for m in self.robot.requests if m["op"] == "test.start")
-        self.assertEqual(start["body"], {"lease_epoch": 7, "name": "run_test", "mode": "short"})
+        self.assertEqual(start["body"], {"name": "run_test", "mode": "short"})
         c.stop(True)
         wait_until(lambda: not c.moving and not c.pending)
         self.controller.startTest("run_test", {"mode": "custom", "cycles": "4", "right_leg": False})
@@ -216,7 +225,7 @@ class ControlTests(unittest.TestCase):
         c.nudgeHead("up")
         wait_until(lambda: not c.pending)
         request = [m for m in self.robot.requests if m["op"] == "motion.head"][-1]
-        self.assertEqual(request["body"], {"tilt": -250, "frames": 10, "lease_epoch": 7})
+        self.assertEqual(request["body"], {"tilt": -250, "frames": 10})
         self.assertEqual(self.robot.head, {"pan": 300, "tilt": -250})
         c.setHeadUi(-1500, -2000)
         c.resetHeadAxis("pan")

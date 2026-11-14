@@ -23,7 +23,7 @@ def video_output(name):
         controls["max_fps"] = dict(type="float", min=1, max=120, live=True)
     return dict(name=name, title=name, state="stopped", available=True, reason="", settings=settings,
                 controls=controls, subscribed=False, receivers=0, producer=dict(requested=False, publishing=False),
-                run_id=None, ssrc=None, encoding_name="H264", payload_type=96, clock_rate=90000, mtu=1400)
+                ssrc=None)
 
 
 class FakeRobot:
@@ -37,8 +37,6 @@ class FakeRobot:
         self.requests = []
         self.errors = []
         self.client = None
-        self.session = 2**60 + 123
-        self.token = 2**61 + 456
         self.cache = {}
         self.drop_once = set()
         self.silent = False
@@ -50,7 +48,6 @@ class FakeRobot:
         self.game_running = True
         self.mode = "GAME"
         self.owner = None
-        self.lease = 7
         self.jobs = {}
         self.values = {}
         self.head = {"pan": 0, "tilt": 0}
@@ -81,8 +78,7 @@ class FakeRobot:
         self.log_id += 1
         packet = envelope("sample", "log.sample", {"records": [dict(record_sequence=self.log_id,
                           monotonic_ns=self.log_id * 1000000, source="camera", level=level,
-                          message=message)], "dropped": 0}, 0, self.session, self.token)
-        packet["sequence"] = self.sequence
+                          message=message)], "dropped": 0}, 0)
         self._send(packet)
 
     def game_state(self):
@@ -107,8 +103,7 @@ class FakeRobot:
     def send_data(self, topic, sequence):
         self.sequence += 1
         body = dict(self.sample(topic), subscription=topic, sequence=sequence)
-        packet = envelope("sample", "data.sample", body, 0, self.session, self.token)
-        packet["sequence"] = self.sequence
+        packet = envelope("sample", "data.sample", body, 0)
         self._send(packet)
 
     def _run(self):
@@ -119,27 +114,28 @@ class FakeRobot:
                 continue
             try:
                 message = msgpack.unpackb(raw, raw=False)
+                message.setdefault('body', {})
                 assert "v" not in message
-                self.requests.append(message)
+                self.requests.append(dict(message, op=message.get("op", message["kind"])))
                 if self.silent:
                     continue
                 self.client = address
-                op, ident = message["op"], message["id"]
+                op, ident = message.get("op", message["kind"]), message.get("id", 0)
                 if message["kind"] == "sample":
-                    assert op == "motion.drive" and message["body"]["lease_epoch"] == self.lease
+                    assert op == "motion.drive" and self.owner == address[0]
                     continue
                 if op == "hello":
                     assert "versions" not in message["body"]
-                    body = dict(robot_id="LOCAL-TEST", boot_id="fake-boot", heartbeat_ms=500,
+                    body = dict(robot_id="LOCAL-TEST", operator_ip=address[0], heartbeat_ms=500,
                                 session_timeout_ms=2000, drive_timeout_ms=350, state=self.mode,
                                 max_datagram=1400)
-                    self._send(envelope("welcome", "hello", body, ident, self.session, self.token), address)
+                    self._send(envelope("welcome", "hello", body, ident), address)
                     continue
-                assert message["session"] == self.session and message["token"] == self.token
+                assert "session" not in message and "token" not in message
                 key = (address, ident)
                 if key not in self.cache:
                     self.cache[key] = envelope("response", op, {"result": self._result(op, message["body"])},
-                                               ident, self.session, self.token)
+                                               ident)
                 if op in self.drop_once:
                     self.drop_once.remove(op)
                     continue
@@ -155,22 +151,25 @@ class FakeRobot:
         if op == "log.subscribe":
             return {"subscription_id": "logs", "after": self.log_id}
         if op == "system.status":
-            return dict(state=self.mode, owner=self.owner, boot_id="fake-boot", counters={},
+            return dict(state=self.mode, owner=self.owner, counters={},
                         workers={"motherboard": {"alive": True, "state": "ready"}})
         if op == "system.capabilities":
             return dict(simulated=True, future=["video", "osd"],
                         **({"localisation":{"mode":"stationary_correction"}} if self.localisation_enabled else {}))
         if op in ("game.start", "game.stop", "game.status", "game.pause", "game.resume", "game.pickup"):
             if op != "game.status":
-                assert self.owner == self.session and body['lease_epoch'] == self.lease
+                assert self.owner == self.client[0]
             if op == "game.start":
                 assert self.mode == "MANUAL" or (self.mode == 'GAME' and self.game_pickup and self.game_ready)
-                assert body['strategy'] in ('FIRA_penalty_Goalkeeper', 'forward', 'ball_kick_test', 'simple_football')
-                assert set(body) <= {'strategy', 'entry', 'delay_seconds', 'lease_epoch'}
+                assert body['strategy'] in ('FIRA_penalty_Goalkeeper', 'forward', 'ball_kick_test', 'simple_football', 'simple_goalkeeper', 'danger_football')
+                assert set(body) <= {'strategy', 'entry', 'delay_seconds', 'kick_direction'}
+                if 'kick_direction' in body:
+                    assert body['strategy'] == 'danger_football'
+                    assert body['kick_direction'] in ('straight', 'left', 'right', 'kickoff_left')
                 assert type(body['delay_seconds']) is int
                 assert 0 <= body['delay_seconds'] <= 30
                 self.game_role = body['strategy']
-                if self.game_role in ('forward', 'simple_football'):
+                if self.game_role in ('forward', 'simple_football', 'danger_football'):
                     self.game_entry = body.get('entry', 'center')
                     assert self.game_entry in ('center', 'left', 'right')
                 else:
@@ -196,12 +195,12 @@ class FakeRobot:
         if op.startswith('localisation.'):
             assert self.localisation_enabled
             if op=='localisation.start':
-                assert self.owner==self.session and self.mode=='MANUAL'
-                assert body['lease_epoch']==self.lease
+                assert self.owner==self.client[0] and self.mode=='MANUAL'
+                assert self.owner == self.client[0]
                 assert len(body['prior'])==3
                 self.localisation_running=True
             elif op=='localisation.stop':
-                assert body['lease_epoch']==self.lease
+                assert self.owner == self.client[0]
                 self.localisation_running=False
             return dict(state='ready',running=self.localisation_running,mode='visual_pose',
                         age_ms=self.localisation_age,error=None,configuration_id='a'*16,
@@ -223,7 +222,7 @@ class FakeRobot:
             return dict(values=body["values"],saved=op.endswith("save"))
         if op in ("camera.start","camera.stop","camera.status"):
             if op!="camera.status":
-                assert body["lease_epoch"]==self.lease
+                assert self.owner == self.client[0]
                 self.camera_running=op=="camera.start"
             return dict(running=self.camera_running,sequence=12,frame_duration_us=16667,
                         requested_controls=dict(exposure_us=self.camera_exposure),
@@ -246,14 +245,14 @@ class FakeRobot:
                 return deepcopy(dict(items=items[start:start+1], total=len(items),
                                      next_offset=start+1 if start+1<len(items) else None))
             if op == "videostream.capabilities":
-                return dict(codec="h264", mtu=1400, max_receivers=4, exact_osd=False, rtcp=False)
+                return dict(mtu=1400, max_receivers=4, exact_osd=False, rtcp=False)
             item = self.streams[body["name"]]
             if op == "videostream.subscribe":
                 assert "settings" not in body
                 if item["state"] not in ("starting", "running"):
-                    assert self.owner == self.session and body["lease_epoch"] == self.lease and item["available"]
+                    assert self.owner == self.client[0] and item["available"]
                     self.video_run += 1
-                    item.update(state="running", run_id=str(self.video_run), ssrc=1234+self.video_run)
+                    item.update(state="running", ssrc=1234+self.video_run)
                 if not item["subscribed"]:
                     item["receivers"] += 1
                 item.update(subscribed=True, destination=["127.0.0.1",body["rtp_port"]])
@@ -265,10 +264,10 @@ class FakeRobot:
                 if not item["receivers"]:
                     item.update(state="stopped", producer=dict(requested=False, publishing=False))
             elif op == "videostream.stop":
-                assert body["lease_epoch"] == self.lease
+                assert self.owner == self.client[0]
                 item.update(state="stopped", subscribed=False, receivers=0, producer=dict(requested=False, publishing=False))
             elif op == "videostream.update":
-                assert body["lease_epoch"] == self.lease
+                assert self.owner == self.client[0]
                 for key, value in body["settings"].items():
                     meta = item["controls"][key]
                     assert not meta.get("fixed")
@@ -298,10 +297,15 @@ class FakeRobot:
         if op == "test.list":
             return {"items": ["run_test", "jump_test", "rotation_test", "kick_test"]}
         if op == "test.describe":
-            return dict(name=body["name"], title="Ходьба", parameters={
+            result = dict(name=body["name"], title="Ходьба", parameters={
                 "mode": {"choices": ["short", "long", "custom"], "default": "short"},
                 "cycles": {"type": "int", "min": 1, "max": 100, "default": 10, "when": "custom"},
                 "right_leg": {"type": "bool", "default": True, "when": "custom"}})
+            if body['name'] == 'run_test':
+                mode = body.get('mode', 'short')
+                result['progress_max'] = (body.get('cycles', 10) if mode == 'custom' else
+                                          11 if mode == 'short' else 21)
+            return result
         if op == "params.describe":
             if body['key'] == 'motion.kick_type':
                 return dict(key=body['key'], type='str', default='software',
@@ -315,12 +319,12 @@ class FakeRobot:
             return {"key": body["key"], "value": self.values.get(body["key"],
                     'software' if body['key'] == 'motion.kick_type' else -1500)}
         if op == "control.acquire":
-            self.owner = self.session
-            return {"lease_epoch": self.lease}
+            self.owner = self.client[0]
+            return {"owner": self.owner}
         if op == "job.status":
             return self.jobs[body["job_id"]]
         if op in ("mode.set", "params.set", "test.start", "control.release") or op.startswith("motion."):
-            assert self.owner == self.session and body["lease_epoch"] == self.lease
+            assert self.owner == self.client[0]
             if op == "mode.set":
                 self.mode = body["mode"]
                 if self.mode == "IDLE":
@@ -345,5 +349,13 @@ class FakeRobot:
             assert self.mode == "MANUAL"
             job_id = str(len(self.jobs) + 1)
             self.jobs[job_id] = dict(job_id=job_id, operation=op, status="running", progress=0)
+            if op == 'test.start':
+                description = dict(body)
+                if body['name'] == 'run_test':
+                    mode = body.get('mode', 'short')
+                    description['progress_max'] = (body.get('cycles', 10) if mode == 'custom' else
+                                                    11 if mode == 'short' else 21)
+                self.jobs[job_id]['test'] = description
+                return dict(accepted=True, job_id=job_id, test=description, progress=0)
             return {"accepted": True, "job_id": job_id}
         raise AssertionError(f"Unexpected operation: {op}")

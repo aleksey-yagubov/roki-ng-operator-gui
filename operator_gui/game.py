@@ -136,7 +136,7 @@ class Game(QObject):
         self.control.pending = op
         self.control.poll_pending = False
         self.error = ''
-        self.session.interrupt(op, {'lease_epoch': self.control.lease}, 'game:' + op.split('.')[1])
+        self.session.interrupt(op, {}, 'game:' + op.split('.')[1])
         self.control.changed.emit()
 
     @Slot()

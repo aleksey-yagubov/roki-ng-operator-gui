@@ -67,7 +67,7 @@ class OperatorTests(unittest.TestCase):
                          {"hello", "log.subscribe", "session.heartbeat", "data.subscribe"})
         self.assertEqual([m["body"] for m in self.robot.requests if m["op"] == "data.subscribe"],
                          [{"topic": "body.power", "rate_hz": 1}])
-        self.assertEqual(self.controller.transport.session, 2**60 + 123)
+        self.assertEqual(self.controller.transport.operator_ip, "127.0.0.1")
         self.assertNotEqual(self.controller.transport.worker.thread(), QThread.currentThread())
         self.assertEqual(self.controller.logs.thread(), QThread.currentThread())
         self.controller.disconnectRobot()
@@ -123,7 +123,7 @@ class OperatorTests(unittest.TestCase):
         c.camera.changed.connect(lambda: changes.append("camera"))
         session = c.transport
         state = dict(phase=session.phase, invalid_packets=session.invalid_packets,
-                     session=session.session, rtt_ms=1.)
+                     generation=session.generation, operator_ip=session.operator_ip, rtt_ms=1.)
         for i in range(100):
             session._state(dict(state, rtt_ms=float(i)))
             session.response.emit("videostream.list", {"items": []}, "streams:unused")
@@ -140,7 +140,7 @@ class OperatorTests(unittest.TestCase):
         self.robot.send_log("second", "ERROR", skip=2)
         wait_until(lambda: any(r["message"] == "second" for r in self.controller.history))
         self.assertEqual(self.controller.logs.rowCount(), before)
-        self.assertEqual(self.controller.gaps, 2)
+        self.assertEqual(self.controller.gaps, 0)
         self.controller.pauseLogs(False)
         self.controller.log_filter.configure("ERROR", "second", "camera")
         self.assertEqual(self.controller.log_filter.rowCount(), 1)
@@ -169,10 +169,11 @@ class OperatorTests(unittest.TestCase):
         self.connect()
         self.robot.sock.sendto(b"x" * 1300, self.robot.client)
         wait_until(lambda: any("Invalid datagrams" in r["message"] for r in self.controller.history))
-        forged = envelope("event", "FORGED", {}, 0, self.robot.session, self.robot.token + 1)
+        forged = envelope("event", "FORGED", {}, 0)
+        forged["token"] = 123
         self.robot._send(forged)
         import msgpack
-        forged["token"] = self.robot.token
+        del forged["token"]
         with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
             other.sendto(msgpack.packb(forged, use_bin_type=True), self.robot.client)
         self.robot.send_log("valid after invalid")

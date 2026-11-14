@@ -5,7 +5,6 @@ import ipaddress
 import socket
 import sys
 import time
-import uuid
 
 import msgpack
 from PySide6.QtCore import QObject, QSocketNotifier, QThread, QTimer, Qt, Signal, Slot
@@ -13,9 +12,15 @@ from PySide6.QtCore import QObject, QSocketNotifier, QThread, QTimer, Qt, Signal
 LIMIT = 1400
 
 
-def envelope(kind, op, body, ident, session=0, token=0):
-    return dict(kind=kind, op=op, body=body, id=ident, session=session,
-                token=token, sequence=0, robot_mono_ns=0)
+def envelope(kind, op, body, ident):
+    packet = dict(kind=kind)
+    if body is not None and body != {} and not (kind == 'response' and body == {'result': {}}):
+        packet['body'] = body
+    if kind in ('hello', 'welcome', 'request', 'response'):
+        packet['id'] = ident
+    if kind in ('request', 'event', 'sample'):
+        packet['op'] = op
+    return packet
 
 
 def decode(data):
@@ -26,12 +31,20 @@ def decode(data):
                            max_ext_len=0)
     if not isinstance(value, dict):
         raise ValueError("Invalid envelope")
-    if not isinstance(value.get("body"), dict) or not isinstance(value.get("op"), str):
-        raise ValueError("Invalid body/op")
-    for key in ("id", "session", "token"):
-        n = value.get(key)
-        if type(n) is not int or not 0 <= n < 2**64:
-            raise ValueError(f"Invalid {key}")
+    kind = value.get('kind')
+    if 'body' not in value:
+        value['body'] = {'result': {}} if kind == 'response' else {}
+    if kind not in ('welcome', 'response', 'event', 'sample') or not isinstance(value.get('body'), dict):
+        raise ValueError("Invalid kind/body")
+    keys = {'kind', 'body', 'id'} if kind in ('welcome', 'response') else {'kind', 'body', 'op'}
+    if set(value) != keys:
+        raise ValueError("Invalid envelope fields")
+    if kind in ('welcome', 'response'):
+        n = value['id']
+        if type(n) is not int or not 1 <= n < 2**64:
+            raise ValueError("Invalid request id")
+    elif not isinstance(value['op'], str):
+        raise ValueError("Invalid operation")
     return value
 
 
@@ -50,7 +63,9 @@ class Transport(QObject):
         self.sock = self.notifier = None
         self.address = None
         self.phase = "disconnected"
-        self.session = self.token = self.ident = 0
+        self.generation = self.ident = 0
+        self.operator_ip = None
+        self.last_tx = 0.
         self.drive_sequence = 0
         self.pending = {}
         self.queue = deque()
@@ -70,7 +85,7 @@ class Transport(QObject):
     @Slot()
     def _publish(self):
         self.stateChanged.emit(dict(phase=self.phase, rtt_ms=self.rtt_ms,
-                                    invalid_packets=self.invalid_packets, session=self.session))
+                                    invalid_packets=self.invalid_packets, generation=self.generation, operator_ip=self.operator_ip))
 
     @property
     def connected(self):
@@ -101,13 +116,14 @@ class Transport(QObject):
             self.notifier = QSocketNotifier(sock.fileno(), QSocketNotifier.Type.Read, self)
             self.notifier.activated.connect(self._read)
             self.phase = "connecting"
-            self.ident = self.session = self.token = 0
+            self.ident = 0
+            self.generation += 1
+            self.operator_ip = None
             self.drive_sequence = 0
             self.rtt_ms = None
             self.invalid_packets = 0
             self.timer.start()
-            self._send_request("hello", {"client_name": "roki-ng-operator",
-                                         "client_instance": uuid.uuid4().hex}, "", "hello")
+            self._send_request("hello", {}, "", "hello")
             self.changed.emit()
         except (ValueError, OSError) as exc:
             self.close(notify_peer=False)
@@ -117,7 +133,7 @@ class Transport(QObject):
     def close(self, notify_peer=True, reason="disconnected"):
         if self.sock is not None and self.connected and notify_peer:
             self.ident += 1
-            packet = envelope("request", "session.close", {}, self.ident, self.session, self.token)
+            packet = envelope("request", "session.close", {}, self.ident)
             try:
                 self.sock.sendto(msgpack.packb(packet, use_bin_type=True), self.address)
             except OSError:
@@ -134,7 +150,8 @@ class Transport(QObject):
         self.queue.clear()
         self.inbox.clear()
         self.inbox_dropped = 0
-        self.session = self.token = 0
+        self.generation += 1
+        self.operator_ip = None
         self.phase = reason
         self.rtt_ms = None
         self.changed.emit()
@@ -158,11 +175,11 @@ class Transport(QObject):
     @Slot(object)
     def drive(self, update):
         # Never replay drive samples queued before a UI stall or a reconnect.
-        if (not self.connected or update["session"] != self.session
+        if (not self.connected or update["generation"] != self.generation
                 or time.monotonic() - update["at"] > 0.15):
             return
         self.drive_sequence += 1
-        packet = envelope("sample", "motion.drive", update["body"], 0, self.session, self.token)
+        packet = envelope("sample", "motion.drive", update["body"], 0)
         packet["sequence"] = self.drive_sequence
         self._write(msgpack.packb(packet, use_bin_type=True))
 
@@ -188,7 +205,7 @@ class Transport(QObject):
 
     def _send_request(self, op, body, context, kind="request"):
         self.ident += 1
-        packet = msgpack.packb(envelope(kind, op, body, self.ident, self.session, self.token), use_bin_type=True)
+        packet = msgpack.packb(envelope(kind, op, body, self.ident), use_bin_type=True)
         if len(packet) > LIMIT:
             self.failed.emit(op, "Message exceeds 1400 bytes", context)
             return
@@ -205,6 +222,7 @@ class Transport(QObject):
             return
         try:
             self.sock.sendto(packet, self.address)
+            self.last_tx = time.monotonic()
         except OSError as exc:
             self.close(False, "lost")
             self.diagnostic.emit("ERROR", f"UDP: {exc}")
@@ -233,7 +251,7 @@ class Transport(QObject):
                 self._write(pending["packet"])
                 if self.sock is None:
                     return
-        if self.connected and now >= self.next_heartbeat:
+        if self.connected and now >= self.next_heartbeat and (now-self.last_tx >= self.heartbeat_seconds or now-self.last_rx >= self.heartbeat_seconds):
             self.next_heartbeat = now + self.heartbeat_seconds
             if not any(p["op"] == "session.heartbeat" for p in self.pending.values()):
                 self._send_request("session.heartbeat", {}, "")
@@ -242,7 +260,7 @@ class Transport(QObject):
             messages = [self.inbox.popleft() for _ in range(min(32, len(self.inbox)))]
             self.delivery_pending = True
             dropped, self.inbox_dropped = self.inbox_dropped, 0
-            self.notification.emit(dict(session=self.session, messages=messages, dropped=dropped))
+            self.notification.emit(dict(generation=self.generation, messages=messages, dropped=dropped))
 
     def _read(self, *_):
         # Bound each event-loop turn so malformed/flooding traffic cannot monopolize Qt.
@@ -268,11 +286,18 @@ class Transport(QObject):
                     self.diagnostic.emit("WARNING", f"Invalid datagrams: {self.invalid_packets}")
 
     def _accept(self, message):
-        kind, op, ident = message.get("kind"), message["op"], message["id"]
+        kind, ident = message["kind"], message.get("id")
+        op = message.get("op")
         pending = self.pending.get(ident)
         if self.phase == "connecting":
-            if (kind != "welcome" or op != "hello" or not pending
-                    or pending["op"] != "hello" or not message["session"] or not message["token"]):
+            if not pending or pending["op"] != "hello":
+                return
+            if kind == "response" and "error" in message["body"]:
+                error = message["body"]["error"]
+                self.close(False, "lost")
+                self.diagnostic.emit("ERROR", f"{error.get('code')}: {error.get('message')}")
+                return
+            if kind != "welcome":
                 return
             body = message["body"]
             heartbeat = body.get("heartbeat_ms", 500)
@@ -281,7 +306,7 @@ class Transport(QObject):
                     or not 100 <= heartbeat <= 5000 or not heartbeat * 2 <= timeout <= 30000):
                 raise ValueError("Invalid heartbeat settings")
             self.pending.pop(ident)
-            self.session, self.token = message["session"], message["token"]
+            self.operator_ip = str(ipaddress.IPv4Address(body["operator_ip"]))
             self.phase = "connected"
             self.heartbeat_seconds, self.timeout_seconds = heartbeat / 1000, timeout / 1000
             self.last_rx = time.monotonic()
@@ -289,10 +314,10 @@ class Transport(QObject):
             self.changed.emit()
             self.welcomed.emit(body)
             return
-        if (not self.connected or message["session"] != self.session
-                or message["token"] != self.token):
+        if not self.connected:
             return
-        if kind == "response" and pending and pending["op"] == op:
+        if kind == "response" and pending:
+            op = pending["op"]
             body = message["body"]
             if not isinstance(body.get("error", body.get("result")), dict):
                 raise ValueError("Invalid response")
@@ -307,7 +332,7 @@ class Transport(QObject):
                 self.response.emit(op, body["result"], pending["context"])
             self.changed.emit()
             self._drain()
-        elif kind in ("event", "sample") and ident == 0:
+        elif kind in ("event", "sample"):
             self.last_rx = time.monotonic()
             if len(self.inbox) == self.inbox.maxlen:
                 self.inbox_dropped += 1
@@ -336,7 +361,8 @@ class Session(QObject):
         self.phase = "disconnected"
         self.rtt_ms = None
         self.invalid_packets = 0
-        self.session = 0
+        self.generation = 0
+        self.operator_ip = None
         self.thread = QThread(self)
         self.thread.setObjectName("operator-udp")
         self.worker = Transport()
@@ -357,13 +383,14 @@ class Session(QObject):
 
     @Slot(object)
     def _state(self, state):
-        previous = (self.phase, self.invalid_packets, self.session)
+        previous = (self.phase, self.invalid_packets, self.generation)
         self.phase = state["phase"]
         self.rtt_ms = state["rtt_ms"]
         self.invalid_packets = state["invalid_packets"]
-        self.session = state["session"]
+        self.generation = state["generation"]
+        self.operator_ip = state["operator_ip"]
         # Per-response RTT is read by the UI clock. It is not a connection change.
-        if (self.phase, self.invalid_packets, self.session) != previous:
+        if (self.phase, self.invalid_packets, self.generation) != previous:
             self.changed.emit()
 
     @property
@@ -380,7 +407,7 @@ class Session(QObject):
         self.closeRequested.emit(True, "disconnected")
 
     def drive(self, body):
-        self.driveRequested.emit(dict(session=self.session, at=time.monotonic(), body=dict(body)))
+        self.driveRequested.emit(dict(generation=self.generation, at=time.monotonic(), body=dict(body)))
 
     def interrupt(self, op, body, context=""):
         self.interruptRequested.emit(op, dict(body), context)

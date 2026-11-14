@@ -72,7 +72,6 @@ class Controller(QObject):
         self.notice = ""
         self.last_status_at = None
         self.gaps = 0
-        self.last_sequence = 0
         self.last_log_record = 0
         self.log_notify = QTimer(self)
         self.log_notify.setSingleShot(True)
@@ -162,7 +161,7 @@ class Controller(QObject):
         self.status_text = "Сессия установлена. Подробный статус запрашивается отдельно."
         self.capabilities_text = "Возможности ещё не запрошены."
         self.last_status_at = None
-        self.last_sequence = self.last_log_record = self.gaps = 0
+        self.last_log_record = self.gaps = 0
         self.param_parts = {}
         self.test_schemas.clear()
         self.capabilities = {}
@@ -319,7 +318,7 @@ class Controller(QObject):
     @Slot(object)
     def _notification(self, batch):
         try:
-            if batch["session"] != self.transport.session or not self.transport.connected:
+            if batch["generation"] != self.transport.generation or not self.transport.connected:
                 return
             if batch["dropped"]:
                 self._log("WARNING", f"Входная очередь клиента переполнена: отброшено {batch['dropped']} сообщений")
@@ -329,15 +328,6 @@ class Controller(QObject):
             self.transport.deliveryDone.emit()
 
     def _handle_notification(self, message):
-        sequence = message.get("sequence", 0)
-        if type(sequence) is int and sequence > 0:
-            if sequence <= self.last_sequence:
-                return
-            if self.last_sequence and sequence > self.last_sequence + 1:
-                missing = sequence - self.last_sequence - 1
-                self.gaps += missing
-                self._log("WARNING", f"Пропуск входных событий/сообщений: {missing}")
-            self.last_sequence = sequence
         op, body = message["op"], message["body"]
         if op == "data.sample":
             self.data_sources.notification(body)

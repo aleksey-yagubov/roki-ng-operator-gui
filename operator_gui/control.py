@@ -52,7 +52,7 @@ class Control(QObject):
         super().__init__(parent)
         self.session, self.log = session, log
         self._connected = session.connected
-        self.lease = None
+        self._owned = False
         self.mode = ""
         self.pending = ""
         self.uncertain = False
@@ -90,7 +90,7 @@ class Control(QObject):
 
     @property
     def owns(self):
-        return self.session.connected and self.lease is not None
+        return self.session.connected and self._owned
 
     @property
     def moving(self):
@@ -138,7 +138,7 @@ class Control(QObject):
         if self.owns:
             self.pending = "control.release"
             self.barrierIssued.emit()
-            self.session.interrupt(self.pending, {"lease_epoch": self.lease})
+            self.session.interrupt(self.pending, {})
             self.changed.emit()
 
     @Slot()
@@ -153,7 +153,7 @@ class Control(QObject):
         self.pending = "mode.set"
         self.poll_pending = False
         self.barrierIssued.emit()
-        self.session.interrupt("mode.set", {"lease_epoch": self.lease, "mode": "IDLE"})
+        self.session.interrupt("mode.set", {"mode": "IDLE"})
         self.changed.emit()
 
     def command(self, op, body, *, manual=True, job=True, context=""):
@@ -169,7 +169,7 @@ class Control(QObject):
         elif job and (op.startswith("motion.") or op == "test.start"):
             self._invalidate_head()
         self.error = ""
-        self.session.request(op, dict(body, lease_epoch=self.lease), context)
+        self.session.request(op, dict(body), context)
         self.changed.emit()
         return True
 
@@ -299,7 +299,7 @@ class Control(QObject):
         self.pending = op
         self.poll_pending = False
         self.barrierIssued.emit()
-        self.session.interrupt(op, {"lease_epoch": self.lease})
+        self.session.interrupt(op, {})
         self.changed.emit()
 
     @Slot()
@@ -359,7 +359,7 @@ class Control(QObject):
             self.drive_timer.stop()
             return
         h = self.held
-        self.session.drive(dict(lease_epoch=self.lease, x=int("forward" in h)-int("backward" in h),
+        self.session.drive(dict(x=int("forward" in h)-int("backward" in h),
                                 y=int("left" in h)-int("right" in h), yaw=0.0,
                                 speed=self.speed, crouch=self.crouch, heading_hold=self.heading_hold))
         if not h:
@@ -419,7 +419,7 @@ class Control(QObject):
         self._connected = self.session.connected
         if not self.session.connected:
             self._invalidate_head()
-            self.lease = None
+            self._owned = False
             self.pending = ""
             self.uncertain = False
             self.held.clear()
@@ -452,6 +452,13 @@ class Control(QObject):
                           "job.status", "motion.stop_hard")
         if not relevant and op != self.pending and not (result.get("job_id") and result.get("accepted")):
             return
+        if op == "session.heartbeat" and "owner" in result:
+            owned = result["owner"] == self.session.operator_ip
+            if owned != self._owned:
+                self._owned = owned
+                if not owned:
+                    self.stopInput()
+                self.changed.emit()
         if (op == "session.heartbeat" and result.get("state", self.mode) == self.mode
                 and (self.mode == "MANUAL" or not self.held)):
             return
@@ -460,10 +467,10 @@ class Control(QObject):
         if op == self.pending:
             self.pending = ""
         if op == "control.acquire":
-            self.lease = result["lease_epoch"]
+            self._owned = result.get("owner") == self.session.operator_ip
             self._invalidate_head()
         elif op == "control.release":
-            self.lease = None
+            self._owned = False
             self.mode = "IDLE"
             self.stopInput()
         elif op in ("session.heartbeat", "mode.set"):
@@ -475,8 +482,8 @@ class Control(QObject):
                 self.stopInput()
         elif op == "system.status":
             self.mode = result.get("state", self.mode)
-            if self.lease is not None and result.get("owner") != self.session.session:
-                self.lease = None
+            if self._owned and result.get("owner") != self.session.operator_ip:
+                self._owned = False
             if not self.owns or self.mode != "MANUAL":
                 self.stopInput()
         elif op in ("game.start", "game.stop", "game.status", "game.pause", "game.resume", "game.pickup"):
@@ -507,6 +514,11 @@ class Control(QObject):
         self.changed.emit()
 
     def notification(self, op, body):
+        if op == "control.revoked":
+            self._owned = False
+            self.stopInput()
+            self.changed.emit()
+            return
         if op.startswith("job.") and body.get("job_id"):
             if body["job_id"] == self.job.get("job_id"):
                 was_moving = self.moving
@@ -536,7 +548,7 @@ class Control(QObject):
         if op == "job.status":
             self.poll_pending = False
         if message.startswith("not_owner"):
-            self.lease = None
+            self._owned = False
             self.stopInput()
         self.changed.emit()
 
