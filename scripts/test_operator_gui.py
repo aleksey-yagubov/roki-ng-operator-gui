@@ -141,7 +141,6 @@ def main():
             assert "0.00" not in battery.property("text")
             click("statusButton")
             wait_until(lambda: backend.last_status_at is not None)
-            click("capabilitiesButton")
             wait_until(lambda: "simulated" in backend.capabilities_text)
             snapshot("03-status")
             show("slotsDock")
@@ -364,7 +363,7 @@ def main():
                 click(button)
                 wait_until(lambda: backend.control.moving and not backend.control.pending)
                 request = [m for m in robot.requests if m["op"] == op][-1]
-                assert request["body"] == dict(expected, crouch="centered", lease_epoch=7), request
+                assert request["body"] == dict(expected, crouch="centered"), request
                 assert not item("getUpButton").isEnabled()
                 assert not item("splitsSmallButton").isEnabled()
                 assert not item("splitsBigButton").isEnabled()
@@ -494,32 +493,9 @@ def main():
                     key=f'vision.green_field.{axis}_{suffix}'
                     tuning.metas[key]={'type':'int','min':low,'max':high,'default':value}
                     tuning.values[key]=value
-            frame=QImage(800,650,QImage.Format.Format_RGB888);frame.fill(0xff208030)
-            from operator_gui.video import Player
-            player=Player(backend.streams,'preview')
-            player.info={'spec':{'source':'runtime'}}
-            player.phase='receiving'
-            backend.streams.players['preview']=player
-            backend.streams.watching=False
-            backend.streams.timer.stop()
-            player.receive_image(frame)
-            tuning.selectStream('preview')
             tuning.catalogChanged.emit();tuning.changed.emit();settle()
-            click('tuningLive')
-            wait_until(lambda: tuning.view['live'] and not tuning.source.isNull())
-            previous=tuning.serial
-            player.image_serial+=1;player.last_image_at=time.monotonic()
-            wait_until(lambda: tuning.serial>previous)
-            snapshot('13c-live-lab-preview')
-            click('tuningSnapshot')
-            assert not tuning.view['live']
-            previous=tuning.serial
-            player.image_serial+=1;settle(300)
-            assert tuning.serial==previous
-            click('tuningLive')
-            player.last_image_at=time.monotonic()-4
-            wait_until(lambda: tuning.source.isNull())
-            snapshot('13d-live-lab-stale')
+            assert item('tuningRange-l') is not None
+            snapshot('13c-robot-lab-ranges')
             # Existing Qt click harness exercises the actual QML panel and UDP path.
             show("localisationDock")
             click("localisationCheck")

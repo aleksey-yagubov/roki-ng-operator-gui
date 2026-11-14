@@ -1,18 +1,7 @@
-"""LAB tuning from an explicitly selected shared receiver; no camera ownership."""
-import time
-
-from PySide6.QtCore import QObject,Property,Signal,Slot,QTimer,Qt
-from PySide6.QtGui import QImage
-from PySide6.QtQuick import QQuickImageProvider
+"""Edit robot LAB thresholds; diagnostics are computed only on the robot."""
+from PySide6.QtCore import QObject,Property,Signal,Slot,QTimer
 
 from .control import scalar
-
-
-class TuningImages(QQuickImageProvider):
-    def __init__(self,model):super().__init__(QQuickImageProvider.ImageType.Image);self.model=model
-    def requestImage(self,ident,size,requested_size):
-        image=self.model.overlay if ident.startswith('mask') else self.model.source
-        size.setWidth(image.width());size.setHeight(image.height());return image
 
 
 class VisionTuning(QObject):
@@ -21,16 +10,12 @@ class VisionTuning(QObject):
     def __init__(self,session,control,streams,parent=None):
         super().__init__(parent)
         self.session,self.control,self.streams=session,control,streams
-        self.preview_stream=''
         self.metas={};self.values={};self.drafts={};self.profiles=[];self.profile=''
         self.queue=[];self.busy=False;self.notice='Загрузите настройки с робота.'
         self.catalog_dirty=False
-        self.detector={};self.source=QImage();self.overlay=QImage()
+        self.detector={}
         self.detector_mode='colour'
-        self.lab=self.rgb=None;self.serial=0;self.selected_pixels=0;self.source_label='Нет снимка'
         self.timer=QTimer(self);self.timer.setInterval(1000);self.timer.timeout.connect(self.status)
-        self.preview_timer=QTimer(self);self.preview_timer.setInterval(200);self.preview_timer.timeout.connect(self.preview_tick)
-        self.preview_frame=None
         session.response.connect(self.response);session.failed.connect(self.failed);session.changed.connect(self.connection)
 
     def keys(self,scope):
@@ -46,17 +31,14 @@ class VisionTuning(QObject):
     @Property('QVariantMap',notify=changed)
     def view(self):
         return dict(profiles=self.profiles,profile=self.profile,labRows=self.rows('lab'),
-            busy=self.busy,notice=self.notice,previewStream=self.preview_stream,detector=self.detector,detectorMode=self.detector_mode,
-            serial=self.serial,hasImage=not self.source.isNull(),pixels=self.selected_pixels,sourceLabel=self.source_label,
-            live=self.preview_timer.isActive(),dirty=bool(self.drafts),watching=self.timer.isActive(),metas=self.metas,values=self.values|self.drafts)
+            busy=self.busy,loading=self.catalog_dirty,notice=self.notice,detector=self.detector,detectorMode=self.detector_mode,
+            dirty=bool(self.drafts),watching=self.timer.isActive(),metas=self.metas,values=self.values|self.drafts)
 
     @Slot()
     def connection(self):
         if not self.session.connected:
-            self.preview_timer.stop();self.preview_frame=None
-            self.timer.stop();self.queue=[];self.busy=False;self.metas={};self.values={};self.drafts={}
-            self.profiles=[];self.profile='';self.preview_stream='';self.detector={}
-            self.source=QImage();self.overlay=QImage();self.lab=self.rgb=None;self.serial+=1
+            self.timer.stop();self.queue=[];self.busy=False;self.catalog_dirty=False;self.metas={};self.values={};self.drafts={}
+            self.profiles=[];self.profile='';self.detector={}
             self.notice='Нет соединения. Перечитайте настройки после подключения.';self.catalogChanged.emit();self.changed.emit()
 
     def next(self):
@@ -111,7 +93,11 @@ class VisionTuning(QObject):
         elif context=='tuning:save':
             self.values.update(result['values'])
             for key in result['values']:self.drafts.pop(key,None)
-            self.notice='Настройки сохранены на роботе.';self.recompute();self.changed.emit();return
+            self.notice='Настройки сохранены на роботе.';self.changed.emit();return
+        elif context=='tuning:select':
+            self.detector=result
+            self.notice='Цветовой профиль переключён без перезапуска видео.'
+            self.changed.emit();return
         elif context=='tuning:status':
             self.detector=result
         elif context=='tuning:action':
@@ -127,25 +113,37 @@ class VisionTuning(QObject):
     def failed(self,op,error,context):
         if context.startswith('tuning:'):
             self.notice=str(error.get('message',error) if isinstance(error,dict) else error)
-            self.busy=False;self.queue=[];self.catalogChanged.emit();self.changed.emit()
+            self.busy=False;self.catalog_dirty=False;self.queue=[];self.catalogChanged.emit();self.changed.emit()
 
     @Slot(str)
     def select(self,profile):
-        if profile in self.profiles:self.profile=profile;self.recompute();self.catalogChanged.emit();self.changed.emit()
+        if profile not in self.profiles:return
+        self.profile=profile
+        if self.detector.get('running') and self.detector.get('mode')=='colour':
+            sent=self.control.command('detection.select',{'profile':profile},manual=False,job=False,context='tuning:select')
+            if not sent:self.notice=self.control.error
+        self.catalogChanged.emit();self.changed.emit()
 
     @Slot(str,'QVariant')
     def edit(self,key,value):
-        try:self.drafts[key]=scalar(self.metas[key],value);self.recompute()
+        try:
+            value=scalar(self.metas[key],value)
+            current=self.values|self.drafts
+            if key.endswith('_min') and key[:-4]+'_max' in current and value>current[key[:-4]+'_max']:
+                raise ValueError('Нижняя граница не должна превышать верхнюю.')
+            if key.endswith('_max') and key[:-4]+'_min' in current and value<current[key[:-4]+'_min']:
+                raise ValueError('Верхняя граница не должна быть меньше нижней.')
+            self.drafts[key]=value
         except (KeyError,ValueError,TypeError) as exc:self.notice=str(exc)
         self.changed.emit()
 
     @Slot(str)
     def defaults(self,scope):
         for key in self.keys(scope):self.drafts[key]=self.metas[key]['default']
-        self.recompute();self.changed.emit()
+        self.changed.emit()
 
     @Slot()
-    def discard(self):self.drafts={};self.recompute();self.changed.emit()
+    def discard(self):self.drafts={};self.changed.emit()
 
     @Slot(str)
     def save(self,scope):
@@ -173,87 +171,5 @@ class VisionTuning(QObject):
         if not sent:
             self.notice=self.control.error;self.changed.emit()
 
-    @Slot(bool)
-    def live(self,enabled):
-        if enabled and self.session.connected:
-            self.preview_timer.start()
-            self.preview_frame=None
-            self.preview_tick()
-        else:
-            self.preview_timer.stop()
-        self.changed.emit()
-
-    @Slot(str)
-    def selectStream(self,ident):
-        self.live(False)
-        self.preview_stream=ident
-        self.source=QImage();self.overlay=QImage();self.lab=self.rgb=None;self.serial+=1
-        self.source_label='Выберите кадр из принимаемого стрима.'
-        self.changed.emit()
-
-    @property
-    def video(self):
-        player=self.streams.players.get(self.preview_stream)
-        return player if player and player.phase=='receiving' else None
-
-    def preview_tick(self):
-        fresh=time.monotonic()-getattr(self.video,'last_image_at',0)<=3
-        if self.video is None or not fresh or self.video.image.isNull():
-            if not self.source.isNull():
-                self.source=QImage();self.overlay=QImage();self.lab=self.rgb=None;self.serial+=1
-                self.source_label='Нет свежего видео — live-маска скрыта.'
-                self.preview_frame=None;self.changed.emit()
-            return
-        if self.busy or self.preview_frame==self.video.image_serial:return
-        self.capture_snapshot()
-
-    @Slot()
-    def snapshot(self):
-        self.live(False)
-        self.capture_snapshot()
-
-    def capture_snapshot(self):
-        if self.preview_stream in ('detection','localisation'):
-            self.notice='Для пипетки выберите исходное видео camera, а не размеченный диагностический поток.'
-            self.changed.emit();return
-        required=[f'vision.{self.profile}.{axis}_{suffix}' for axis in ('l','a','b') for suffix in ('min','max')]
-        if self.busy or any(k not in self.values for k in required):
-            self.notice='Сначала загрузите настройки и выберите цветовой фильтр.';self.changed.emit();return
-        if self.video is None or self.video.image.isNull() or time.monotonic()-getattr(self.video,'last_image_at',0)>3:
-            self.notice='Нет свежего QImage. Запросите видео в панели «Стримы» и выберите активный приёмник.';self.changed.emit();return
-        from .lab_preview import pixels,rgb_lab
-        self.source=self.video.image.scaled(640,520,Qt.AspectRatioMode.KeepAspectRatio,Qt.TransformationMode.SmoothTransformation)
-        self.rgb=pixels(self.source);self.lab=rgb_lab(self.rgb)
-        self.preview_frame=self.video.image_serial
-        self.source_label=f'Кадр декодированного {self.video.backend}, локальный №{self.video.image_serial}; не UnicamSequence'
-        self.recompute();self.changed.emit()
-
-    def recompute(self):
-        if self.lab is None:return
-        from .lab_preview import overlay
-        prefix='vision.'+self.profile+'.';all_values=self.values|self.drafts
-        values={key[len(prefix):]:value for key,value in all_values.items() if key.startswith(prefix)}
-        if any(k not in values for k in ('l_min','l_max','a_min','a_max','b_min','b_max')):return
-        if any(values[k+'_min']>values[k+'_max'] for k in ('l','a','b')):
-            self.notice='Нижняя граница не должна превышать верхнюю.';return
-        self.overlay,self.selected_pixels=overlay(self.rgb,self.lab,values);self.serial+=1
-
-    @Slot(float,float,int)
-    def pick(self,u,v,tolerance):
-        if self.lab is None or not (0<=u<1 and 0<=v<1) or not 0<=tolerance<=30:return
-        self.live(False)
-        import numpy as np
-        h,w=self.lab.shape[:2];x,y=int(u*w),int(v*h)
-        patch=self.lab[max(0,y-3):min(h,y+4),max(0,x-3):min(w,x+4)].reshape(-1,3)
-        for i,axis in enumerate(('l','a','b')):
-            for suffix,quantile,sign in [('min',10,-1),('max',90,1)]:
-                key=f'vision.{self.profile}.{axis}_{suffix}'
-                if key not in self.metas:return
-                m=self.metas[key];value=round(float(np.percentile(patch[:,i],quantile)))+sign*tolerance
-                self.drafts[key]=max(m['min'],min(m['max'],value))
-        self.notice='Пипетка создала черновик по области 7×7; проверьте маску перед сохранением.'
-        self.recompute();self.changed.emit()
-
     def shutdown(self):
         self.timer.stop()
-        self.preview_timer.stop()

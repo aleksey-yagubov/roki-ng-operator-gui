@@ -14,7 +14,6 @@ from PySide6.QtQuick import QQuickWindow, QSGRendererInterface
 from operator_gui.appearance import configure as configure_appearance
 from operator_gui.controller import Controller
 from operator_gui.video_item import VideoImageProvider
-from operator_gui.vision_tuning import TuningImages
 from operator_gui.native_docking import configure as configure_docking
 
 ROOT = Path(__file__).resolve().parent
@@ -24,7 +23,6 @@ def create_engine(controller):
     QQuickWindow.setGraphicsApi(QSGRendererInterface.GraphicsApi.OpenGL)
     engine = QQmlApplicationEngine()
     engine.addImageProvider("streams", VideoImageProvider(controller.streams))
-    engine.addImageProvider("tuning",TuningImages(controller.vision_tuning))
     configure_docking(engine,ROOT)
     for name, value in {"backend": controller, "logsModel": controller.log_filter,
                         "controls": controller.control,

@@ -35,11 +35,11 @@ class Session(QObject):
         self.requests+=1
         def deliver():
             try:
-                data=pack(envelope('request',op,body or {},session=2**63,token=2**63,id=self.requests))
+                data=pack(envelope('request',op,body or {},id=self.requests))
                 self.largest=max(self.largest,len(data))
                 body_copy=unpack(data)['body']
                 result=asyncio.run(self.server.dispatch(None,op,body_copy))
-                data=pack(envelope('response',op,{'result':result},session=2**63,token=2**63,id=self.requests))
+                data=pack(envelope('response',op,{'result':result},id=self.requests))
                 self.largest=max(self.largest,len(data))
                 self.response.emit(op,unpack(data)['body']['result'],context)
             except Fault as exc:
@@ -54,7 +54,7 @@ class Control(QObject):
     pending=False
     def __init__(self,session):super().__init__();self.session=session
     def command(self,op,body,**options):
-        self.session.request(op,body|{'lease_epoch':1},options['context']);return True
+        self.session.request(op,body|{},options['context']);return True
 
 
 def wait(predicate):

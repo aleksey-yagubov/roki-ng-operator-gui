@@ -4,155 +4,201 @@ import QtQuick.Layouts
 
 ScrollView {
     id: root
-    property var kddockwidgets_min_size:Qt.size(600,450)
+    property var kddockwidgets_min_size:Qt.size(480,400)
+    leftPadding:8; rightPadding:16; topPadding:6; bottomPadding:6
+    ScrollBar.vertical: ScrollBar { parent:root; anchors.right:parent.right; anchors.top:parent.top; anchors.bottom:parent.bottom }
+    property var reception: { streams.view; return streams.reception("detection") }
+    property var streamDetail: { streams.view; return streams.detail("detection") }
+    property bool subscribed: streamDetail.subscribed === true || ["inspecting","preparing","joining","reconciling","receiving"].includes(reception.phase)
+    property bool autoStatus:false
     contentWidth:availableWidth
     clip:true
     property var names:({orange_ball:"Оранжевый мяч",green_field:"Зелёное поле",white_marking:"Белая разметка",blue_posts:"Синие стойки",yellow_posts:"Жёлтые стойки",white_posts:"Белые стойки"})
     property var labels:({l_min:"L минимум",l_max:"L максимум",a_min:"a минимум",a_max:"a максимум",b_min:"b минимум",b_max:"b максимум",pixels_min:"Минимум пикселей",box_area_min:"Минимум площади рамки"})
     property string diagnosticFrame: ""
+    property string profilesSignature:JSON.stringify(visionTuning.view.profiles)
+    property var profileChoices:JSON.parse(profilesSignature).map(k => ({key:k,label:names[k] || k}))
     function updateDiagnosticFrame() { diagnosticFrame = streams.imageUrl("detection") }
     Connections {
         target: streams
         function onFramesChanged() { root.updateDiagnosticFrame() }
         function onChanged() { root.updateDiagnosticFrame() }
     }
-    onVisibleChanged: { visionTuning.watch(visible && watching.checked); if (!visible) visionTuning.live(false) }
-    Component.onDestruction: { visionTuning.watch(false); visionTuning.live(false) }
+    onVisibleChanged: visionTuning.watch(visible && autoStatus)
+    Component.onDestruction: visionTuning.watch(false)
     ColumnLayout {
         width:root.availableWidth
-        Flow {
-            Layout.fillWidth:true;spacing:6
+        spacing:6
+        RowLayout {
+            Layout.fillWidth:true
             Button {text:"Загрузить настройки";enabled:backend.view.connected && !visionTuning.view.busy;onClicked:visionTuning.refresh()}
-            Button {text:"Статус детектора";enabled:backend.view.connected && !visionTuning.view.busy;onClicked:visionTuning.status()}
-            CheckBox {id:watching;text:"Обновлять статус";checked:visionTuning.view.watching;onToggled:visionTuning.watch(checked && root.visible)}
+            Button {text:"Обновить статус";enabled:backend.view.connected && !visionTuning.view.busy;onClicked:visionTuning.status()}
+            Item {Layout.fillWidth:true}
+            ToolButton {text:"?";onClicked:help.open()}
         }
-        SelectableLabel {text:visionTuning.view.notice;Layout.fillWidth:true;wrapMode:Text.Wrap}
-        SelectableLabel {text:controls.view.error;visible:text!=="";Layout.fillWidth:true;wrapMode:Text.Wrap}
-        Label {text:"Камера и ISP настраиваются в панели «Камера». Видео запрашивается отдельно в «Стримах».";Layout.fillWidth:true;wrapMode:Text.Wrap}
-        ComboBox {
-            id:previewStream
-            objectName:"tuningStream"
+        RowLayout {
             Layout.fillWidth:true
-            model:streams.receivers
-            textRole:"label"
-            currentIndex:model.findIndex(s => s.id === visionTuning.view.previewStream)
-            displayText:currentIndex >= 0 ? currentText : "Выберите принимаемый стрим"
-            onActivated:visionTuning.selectStream(model[currentIndex].id)
-        }
-        ColumnLayout {
-            Layout.fillWidth:true
+            Label {text:"Проверка:"}
             ComboBox {
-                id:profile
-                enabled:!visionTuning.view.busy
-                Layout.fillWidth:true
-                model:visionTuning.view.profiles.map(k => ({key:k,label:root.names[k] || k}))
-                textRole:"label"
-                currentIndex:visionTuning.view.profiles.indexOf(visionTuning.view.profile)
-                onActivated:visionTuning.select(visionTuning.view.profiles[currentIndex])
-            }
-            RowLayout {
-                Layout.fillWidth:true
-                Button {objectName:"tuningSnapshot";text:"Зафиксировать кадр";onClicked:visionTuning.snapshot()}
-                CheckBox {objectName:"tuningLive";text:"Live 5 Гц";checked:visionTuning.view.live;onToggled:visionTuning.live(checked)}
-                Label {text:"Допуск пипетки"}
-                SpinBox {id:tolerance;from:0;to:30;value:8;editable:true}
-            }
-            Label {text:visionTuning.view.sourceLabel;Layout.fillWidth:true;wrapMode:Text.Wrap}
-            RowLayout {
-                Layout.fillWidth:true
-                Image {
-                    id:previewSource
-                    objectName:"tuningSource"
-                    Layout.fillWidth:true;Layout.preferredHeight:320
-                    fillMode:Image.PreserveAspectFit;cache:false
-                    source:visionTuning.view.hasImage ? "image://tuning/source/"+visionTuning.view.serial : ""
-                    MouseArea {
-                        anchors.fill:parent
-                        onPressed:visionTuning.live(false)
-                        onClicked:mouse => {
-                            let u=(mouse.x-(previewSource.width-previewSource.paintedWidth)/2)/previewSource.paintedWidth
-                            let v=(mouse.y-(previewSource.height-previewSource.paintedHeight)/2)/previewSource.paintedHeight
-                            visionTuning.pick(u,v,tolerance.value)
-                        }
-                    }
-                }
-                Image {
-                    objectName:"tuningMask"
-                    Layout.fillWidth:true;Layout.preferredHeight:320
-                    fillMode:Image.PreserveAspectFit;cache:false
-                    source:visionTuning.view.hasImage ? "image://tuning/mask/"+visionTuning.view.serial : ""
-                }
-            }
-            Label {text:"Слева — кадр (нажатие фиксирует кадр для пипетки), справа — локальная LAB-маска. Выбрано пикселей: "+visionTuning.view.pixels+". Маска на декодированном кадре — приблизительный preview, не результат детектора робота.";Layout.fillWidth:true;wrapMode:Text.Wrap}
-            Repeater {
-                model:visionTuning.labKeys
-                RowLayout {
-                    id:colourRow
-                    required property string modelData
-                    property var entry:({key:modelData,meta:visionTuning.view.metas[modelData] || {},value:visionTuning.view.values[modelData]})
-                    Layout.fillWidth:true
-                    property string suffix:modelData.split('.').pop()
-                    Label {text:root.labels[colourRow.suffix] || colourRow.suffix;Layout.preferredWidth:160}
-                    Slider {
-                        visible:colourRow.suffix.startsWith('l_') || colourRow.suffix.startsWith('a_') || colourRow.suffix.startsWith('b_')
-                        Layout.fillWidth:true
-                        from:colourRow.entry.meta.min ?? 0;to:colourRow.entry.meta.max ?? 100;stepSize:1
-                        value:colourRow.entry.value ?? from
-                        onMoved:visionTuning.edit(colourRow.modelData,Math.round(value))
-                    }
-                    ValueEditor {
-                        objectName: "tuningEditor-" + colourRow.suffix
-                        commitOnFinish: true
-                        Layout.preferredWidth:95
-                        meta:colourRow.entry.meta;initialValue:colourRow.entry.value
-                        onEdited:value => visionTuning.edit(colourRow.modelData,value)
-                    }
-                }
-            }
-            Flow {
-                Layout.fillWidth:true;spacing:6
-                Button {text:"Стандартный фильтр";enabled:!visionTuning.view.busy && profile.count>0;onClicked:visionTuning.defaults("lab")}
-                Button {text:"Сохранить фильтр";enabled:controls.view.owns && !controls.view.pending && !visionTuning.view.busy;onClicked:visionTuning.save("lab")}
-            }
-            Label {text:"Площадь: «Минимум пикселей» — размер цветной области, «Минимум площади рамки» — ширина × высота. Введите число, нажмите Enter, затем «Сохранить фильтр».";Layout.fillWidth:true;wrapMode:Text.Wrap}
-            Label {text:"Проверка на роботе — сохранённые thresholds, без команд движения";font.bold:true;Layout.fillWidth:true;wrapMode:Text.Wrap}
-            SelectableLabel {text:visionTuning.view.detector.error || visionTuning.view.detector.video?.error || "";visible:text.length>0;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.Wrap}
-            ComboBox {
-                objectName:"tuningDetectorMode"
-                model:["LAB: выбранный цвет", "Мяч: игровой алгоритм + IMU", "Simple football: мяч и ворота (base_stand)"]
+                objectName:"tuningDetectorMode";Layout.fillWidth:true
+                model:["Цветовая маска","Мяч","Мяч и ворота"]
+                enabled:!visionTuning.view.detector.running && !controls.view.pending
                 currentIndex:visionTuning.view.detectorMode === "football" ? 2 : visionTuning.view.detectorMode === "ball" ? 1 : 0
                 onActivated:visionTuning.selectDetector(currentIndex === 2 ? "football" : currentIndex === 1 ? "ball" : "colour")
-                Layout.fillWidth:true
             }
-            Flow {
-                Layout.fillWidth:true;spacing:6
-                Button {objectName:"tuningDetectorStart";text:"Запустить проверку";enabled:controls.view.owns && (controls.view.manual || (controls.view.mode === "GAME" && visionTuning.view.detectorMode === "colour")) && (visionTuning.view.detectorMode !== "colour" || profile.count>0) && !controls.view.pending && !visionTuning.view.detector.running;onClicked:visionTuning.action("detection.start")}
-                Button {text:"Остановить проверку";enabled:controls.view.owns && !controls.view.pending;onClicked:visionTuning.action("detection.stop")}
-                Button {text:"Обновить список стримов";enabled:backend.view.connected;onClicked:streams.refresh()}
+            Button {
+                objectName:"tuningDetectorStart"
+                text:visionTuning.view.detector.running ? "Остановить" : "Запустить"
+                enabled:controls.view.owns && !controls.view.pending && (visionTuning.view.detector.running || ((controls.view.manual || (controls.view.mode === "GAME" && visionTuning.view.detectorMode === "colour")) && (visionTuning.view.detectorMode !== "colour" || profile.count>0)))
+                onClicked:visionTuning.action(visionTuning.view.detector.running ? "detection.stop" : "detection.start")
             }
-            Label {text:"После запуска в «Стримах» выберите detection → «Смотреть»: видео появится ниже. Маски вычислены на исходном кадре робота; черновик ползунков на них не влияет до сохранения. Для пипетки используйте camera.";Layout.fillWidth:true;wrapMode:Text.Wrap}
-            Image {
-                objectName:"tuningRobotVideo"
-                Layout.fillWidth:true;Layout.preferredHeight:source.toString() !== "" ? 520 : 0
-                fillMode:Image.PreserveAspectFit;cache:false;source:root.diagnosticFrame
-            }
-            Label {
-                property var reception: { streams.view; return streams.reception("detection") }
-                visible:reception.stalled || false
-                text:"Нет новых диагностических кадров — изображение выше устарело. Проверьте статус детектора и камеры."
-                color:"#b03030";Layout.fillWidth:true;wrapMode:Text.Wrap
-            }
-            Label {
-                property var result:visionTuning.view.detector.result
-                text:result ? "Кадр "+result.frame_sequence+" · "+(visionTuning.view.detector.mode !== "colour" ? (result.valid ? "мяч найден: X="+result.x_m.toFixed(3)+", Y="+result.y_m.toFixed(3)+" м" : "мяч не принят: "+result.reason) : (root.names[result.profile] || result.profile)+" · областей: "+result.total_blobs+" · отсев по площади: "+result.area_rejected)+" · возраст: "+visionTuning.view.detector.age_ms+" мс" : "Результат ещё не получен. Запустите детектор и запросите статус."
-                Layout.fillWidth:true;wrapMode:Text.Wrap
-            }
-            Label {text:visionTuning.view.detectorMode === "football" ? "Simple football: перед запуском явно установите base_stand и голову. Диагностика сама не двигает робот. После движения тела/головы перезапустите проверку. Рамки post/bar — подтверждённые элементы, координаты мяча — относительно тела." : "Мяч: сверху — исходник с решениями и оранжевая маска; снизу — зелёная и белая опора. selected — выбран; no_field — нет опоры; projection — луч вне калибровки/над горизонтом; range — вне допустимой дальности; area_rejected — отсев по площади. Красные рамки — отклонённые кандидаты.";Layout.fillWidth:true;wrapMode:Text.Wrap}
-            Label {text:visionTuning.view.detectorMode === "football"
-                ? "На видео Simple football: X вперёд, Y влево относительно тела, миллиметры. H — расчётная высота камеры; схема справа показывает проём ворот и луч удара. Нужны синхронизация IMU, профиль камеры и согласованные game.camera_height_m, game.camera_reference_tilt, game.camera_forward_m. Локализация по карте не используется."
-                : "Координаты мяча: X вперёд, Y влево относительно направления головы, метры. Нужны синхронизация IMU и профиль камеры. Диагностика не ставит робота в стойку: высота камеры должна соответствовать game.camera_height_m; у расслабленного робота дальность может быть неверной. Линии, круг и ворота проверяются через «Локализацию» и стрим localisation.";Layout.fillWidth:true;wrapMode:Text.Wrap}
-            RawDetails {text:JSON.stringify(visionTuning.view.detector,null,2);Layout.fillWidth:true}
         }
-        Button {text:"Отменить все черновики";enabled:visionTuning.view.dirty;onClicked:visionTuning.discard()}
+        RowLayout {
+            Layout.fillWidth:true
+            Label {text:visionTuning.view.detector.running ? "Работает" : "Остановлен"}
+            Label {
+                property var r:visionTuning.view.detector.result
+                Layout.fillWidth:true;elide:Text.ElideRight
+                text:!r || r.frame_sequence == null ? "Нет результата" : visionTuning.view.detector.mode === "colour"
+                    ? "Кадр "+r.frame_sequence+" · областей "+r.total_blobs+" · отсев "+r.area_rejected+" · "+visionTuning.view.detector.age_ms+" мс"
+                    : r.valid && typeof r.x_m === "number" && typeof r.y_m === "number" ? "X="+r.x_m.toFixed(3)+" · Y="+r.y_m.toFixed(3)+" м" : "Мяч не принят: "+r.reason
+                HoverHandler {id:summaryHover}
+                ToolTip.visible:summaryHover.hovered;ToolTip.text:text
+            }
+            ToolButton {text:"⋯";onClicked:details.open();ToolTip.visible:hovered;ToolTip.text:"Подробности детектора"}
+        }
+        SelectableLabel {text:visionTuning.view.detector.error || visionTuning.view.detector.video?.error || "";visible:text.length>0;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.Wrap}
+        RowLayout {
+            Layout.fillWidth:true
+            Button {
+                objectName:"tuningStreamToggle"
+                text:root.subscribed ? "Отключить стрим" : "Запросить стрим"
+                enabled:backend.view.connected && !streams.view.busyKeys.includes("detection") && !root.reception.stopping
+                onClicked:root.subscribed ? streams.unsubscribe("detection") : streams.watchEmbedded("detection")
+            }
+            Label {
+                Layout.fillWidth:true;wrapMode:Text.Wrap
+                text:root.reception.error || (root.reception.active ? (root.reception.size || "Ожидание кадра")+" · "+(root.reception.fps == null ? "—" : root.reception.fps.toFixed(1))+" FPS"+(root.reception.rtpText ? " · "+root.reception.rtpText : "") : root.subscribed ? "Ожидание кадра…" : "Стрим не запрошен")
+            }
+        }
+        Label {visible:root.reception.stalled || false;text:"Нет новых кадров. Проверьте передачу и UDP.";color:"#b03030";Layout.fillWidth:true;wrapMode:Text.Wrap}
+        Image {
+            objectName:"tuningRobotVideo"
+            visible:source.toString() !== "" && status === Image.Ready
+            Layout.fillWidth:true
+            Layout.preferredHeight:visible && sourceSize.width>0 ? width*sourceSize.height/sourceSize.width : 0
+            fillMode:Image.PreserveAspectFit;cache:false;source:root.diagnosticFrame
+        }
+        ColumnLayout {
+            Layout.fillWidth:true;spacing:6
+            ComboBox {
+                id:profile;Layout.fillWidth:true
+                enabled:!visionTuning.view.loading && !controls.view.pending
+                model:root.profileChoices;textRole:"label"
+                currentIndex:visionTuning.view.profiles.indexOf(visionTuning.view.profile)
+                displayText:count ? currentText : "Загрузите настройки цветов"
+                onActivated:visionTuning.select(visionTuning.view.profiles[currentIndex])
+            }
+            Repeater {
+                model:["l", "a", "b"]
+                RowLayout {
+                    id:axisRow
+                    required property string modelData
+                    property string prefix:"vision."+visionTuning.view.profile+"."+modelData
+                    property var lowMeta:visionTuning.view.metas[prefix+"_min"] || {}
+                    property var highMeta:visionTuning.view.metas[prefix+"_max"] || {}
+                    property real low:visionTuning.view.values[prefix+"_min"] ?? 0
+                    property real high:visionTuning.view.values[prefix+"_max"] ?? 0
+                    Layout.fillWidth:true
+                    visible:visionTuning.view.profile !== ""
+                    Label {text:axisRow.modelData === "l" ? "L" : axisRow.modelData;Layout.preferredWidth:25}
+                    ValueEditor {
+                        objectName:"tuningEditor-"+axisRow.modelData+"_min"
+                        Layout.preferredWidth:80;commitOnFinish:true
+                        meta:axisRow.lowMeta;initialValue:axisRow.low
+                        onEdited:value => visionTuning.edit(axisRow.prefix+"_min",value)
+                    }
+                    RangeSlider {
+                        id:axisRange
+                        objectName:"tuningRange-"+axisRow.modelData
+                        Layout.fillWidth:true
+                        from:axisRow.lowMeta.min ?? 0;to:axisRow.highMeta.max ?? 100;stepSize:1
+                        function syncValues() { if (!first.pressed && !second.pressed) setValues(axisRow.low,axisRow.high) }
+                        Component.onCompleted:Qt.callLater(syncValues)
+                        Connections {
+                            target:axisRow
+                            function onLowChanged() { Qt.callLater(axisRange.syncValues) }
+                            function onHighChanged() { Qt.callLater(axisRange.syncValues) }
+                        }
+                        first.onMoved:visionTuning.edit(axisRow.prefix+"_min",Math.round(first.value))
+                        second.onMoved:visionTuning.edit(axisRow.prefix+"_max",Math.round(second.value))
+                    }
+                    ValueEditor {
+                        objectName:"tuningEditor-"+axisRow.modelData+"_max"
+                        Layout.preferredWidth:80;commitOnFinish:true
+                        meta:axisRow.highMeta;initialValue:axisRow.high
+                        onEdited:value => visionTuning.edit(axisRow.prefix+"_max",value)
+                    }
+                }
+            }
+            ToolButton {id:areaToggle;checkable:true;text:(checked ? "▾" : "▸")+" Фильтрация по площади"}
+            Repeater {
+                model:["pixels_min", "box_area_min"]
+                RowLayout {
+                    id:areaRow
+                    required property string modelData
+                    property string key:"vision."+visionTuning.view.profile+"."+modelData
+                    Layout.fillWidth:true;visible:areaToggle.checked && visionTuning.view.profile !== ""
+                    Label {text:root.labels[areaRow.modelData];Layout.fillWidth:true}
+                    ValueEditor {
+                        objectName: "tuningEditor-" + areaRow.modelData
+                        commitOnFinish: true
+                        Layout.preferredWidth:95
+                        meta:visionTuning.view.metas[areaRow.key] || {};initialValue:visionTuning.view.values[areaRow.key]
+                        onEdited:value => visionTuning.edit(areaRow.key,value)
+                    }
+                }
+            }
+            RowLayout {
+                Layout.fillWidth:true
+                Button {text:"Сохранить";enabled:visionTuning.view.dirty && controls.view.owns && !controls.view.pending && !visionTuning.view.busy;onClicked:visionTuning.save("lab")}
+                Button {text:"Отменить";enabled:visionTuning.view.dirty && !visionTuning.view.busy;onClicked:visionTuning.discard();ToolTip.visible:hovered;ToolTip.text:"Отменить черновики всех цветов"}
+                Item {Layout.fillWidth:true}
+                Button {text:"Сбросить…";enabled:!visionTuning.view.busy && profile.count>0;onClicked:reset.open()}
+            }
+        }
+        Label {visible:visionTuning.view.dirty;text:"Есть несохранённые изменения";color:"#bd7b17"}
+        SelectableLabel {text:visionTuning.view.notice;visible:text.length>0;Layout.fillWidth:true;wrapMode:Text.Wrap}
+        SelectableLabel {text:controls.view.error || streams.view.error;visible:text.length>0;color:"#b03030";Layout.fillWidth:true;wrapMode:Text.Wrap}
+    }
+    Dialog {
+        id:reset;title:"Вернуть стандартный фильтр?"
+        anchors.centerIn:parent;modal:true;standardButtons:Dialog.Ok | Dialog.Cancel
+        onAccepted:visionTuning.defaults("lab")
+    }
+    Dialog {
+        id:details;title:"Подробности детектора"
+        anchors.centerIn:parent;width:Math.min(root.width-16,580);height:Math.min(root.height-16,420)
+        standardButtons:Dialog.Close
+        ScrollView {
+            anchors.fill:parent;contentWidth:availableWidth;clip:true
+            ColumnLayout {
+                width:parent.width
+                CheckBox {text:"Автообновление статуса";checked:root.autoStatus;onToggled:{root.autoStatus=checked;visionTuning.watch(checked && root.visible)}}
+                RawDetails {text:JSON.stringify(visionTuning.view.detector,null,2);Layout.fillWidth:true}
+            }
+        }
+    }
+    Dialog {
+        id:help;title:"Цвета и детекция"
+        anchors.centerIn:parent;width:Math.min(root.width-16,580);height:Math.min(root.height-16,480)
+        standardButtons:Dialog.Close
+        ScrollView {
+            anchors.fill:parent;contentWidth:availableWidth;clip:true
+            Label {
+                width:parent.width;wrapMode:Text.Wrap
+                text:"Загрузите настройки, выберите объект, задайте L, a, b и сохраните. До сохранения значения — черновик. При работающей цветовой маске выбор объекта переключает фильтр без перезапуска стрима.\n\nМинимум пикселей — площадь цветной области; минимум площади рамки — ширина × высота рамки.\n\nЦветовая маска показывает совпадение с порогами, а не подтверждение мяча. Мяч: игровой детектор, принятые и отклонённые кандидаты. selected — выбран; no_field — нет опоры поля/разметки; projection — луч вне калибровки или над горизонтом; range — вне дальности; area_rejected — отсев по площади.\n\nМяч: X вперёд, Y влево относительно направления головы; результат статуса — в метрах. Мяч и ворота: на видео X вперёд, Y влево относительно корпуса, D — горизонтальная дальность; единицы — миллиметры. H — расчётная высота камеры. Оранжевая рамка colour — цветной ориентир, зелёная opening — проём ворот.\n\nДля расстояний нужны калибровка камеры, свежая IMU и соответствие реальной высоты камеры расчётной. Проверка «Мяч и ворота» требует неподвижного подключённого тела, но не метки base_stand. После движения тела или головы перезапустите проверку. Она сама не двигает робот.\n\nКамера и ISP настраиваются в «Камере». «Запросить стрим» принимает detection внутри панели без внешнего окна. «Отключить стрим» снимает подписку этого GUI на роботе и прекращает приём во всех его просмотрах detection; другие клиенты не отключаются."
+            }
+        }
     }
 }

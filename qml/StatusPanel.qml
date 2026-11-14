@@ -13,8 +13,11 @@ ScrollView {
         Flow {
             Layout.fillWidth: true
             spacing: 6
-            Button { objectName: "statusButton"; text: "Запросить статус"; enabled: backend.view.connected; onClicked: backend.requestStatus() }
-            Button { objectName: "capabilitiesButton"; text: "Возможности"; enabled: backend.view.connected; onClicked: backend.requestCapabilities() }
+            Button {
+                objectName: "statusButton"; text: "Обновить"
+                enabled: backend.view.connected
+                onClicked: { backend.requestStatus(); backend.requestCapabilities() }
+            }
         }
         Label { text: "Робот: " + backend.view.robot; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Label { text: "Режим: " + backend.view.mode + (backend.view.connected ? "" : " (неактуально)"); Layout.fillWidth: true; wrapMode: Text.Wrap }
@@ -35,7 +38,7 @@ ScrollView {
                 required property var entry
                 Layout.fillWidth: true
                 wrapMode: Text.Wrap
-                text: entry.name + ": " + entry.state + (entry.alive ? "" : " / процесс недоступен")
+                text: entry.name + ": " + entry.state + (entry.alive ? "" : entry.state === "stopped" ? " / не запущен" : " / процесс недоступен")
             }
         }
         RawDetails {
@@ -43,7 +46,14 @@ ScrollView {
             Layout.fillWidth: true
             text: backend.view.statusText
         }
-        Label { text: "Заявленные возможности"; font.bold: true }
+        Label { text: "Связь и клиент"; font.bold: true }
+        SelectableLabel { text: "RTT ответов: " + backend.view.rtt + " мс" }
+        SelectableLabel { text: "Пропуски локальной очереди: " + backend.view.gaps }
+        SelectableLabel { text: "Некорректные пакеты: " + backend.view.invalid }
+        SelectableLabel { text: "Видеоприёмников: " + streams.view.active.length + " · просмотров: " + videoViews.entries.length; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        SelectableLabel { text: streams.view.error; visible: text.length > 0; wrapMode: Text.Wrap; Layout.fillWidth: true }
+        SelectableLabel { text: backend.view.notice || "Ошибок команд нет"; Layout.fillWidth: true; wrapMode: Text.WrapAnywhere }
+        Label { text: "Поддерживаемые функции"; font.bold: true }
         Label { text: "Режимы: " + (backend.view.capabilities.modes || []).join(", "); Layout.fillWidth: true; wrapMode: Text.Wrap }
         Label { text: "Движения: " + (backend.view.capabilities.body || []).join(", "); Layout.fillWidth: true; wrapMode: Text.Wrap }
         Label { text: "Источники данных: " + (backend.view.capabilities.data_topics || []).join(", "); Layout.fillWidth: true; wrapMode: Text.Wrap }

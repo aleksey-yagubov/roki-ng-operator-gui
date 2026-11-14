@@ -31,7 +31,7 @@ ApplicationWindow {
     minimumHeight: 800
     title: "ROKI NG Operator"
     onClosing: Qt.quit()
-    property var docks: [connectionDock, manualDock, videoDock, cameraDock, statusDock, slotsDock, testsDock, parametersDock, gameDock, fieldDock, localisationDock, visionDock, dataDock, logsDock, diagnosticsDock]
+    property var docks: [connectionDock, manualDock, videoDock, cameraDock, statusDock, slotsDock, testsDock, parametersDock, gameDock, fieldDock, localisationDock, visionDock, dataDock, logsDock]
     property var viewDocks: ({})
     Component {
         id: viewerFactory
@@ -40,7 +40,7 @@ ApplicationWindow {
             required property string viewId
             objectName: "viewDock-" + viewId
             uniqueName: "viewer-" + viewId
-            title: "Просмотр " + viewId.slice(0, 8)
+            title: "Просмотр " + viewId
             StreamView { viewId: viewerDock.viewId; anchors.fill: parent; anchors.margins: 8 }
         }
     }
@@ -105,7 +105,7 @@ ApplicationWindow {
                                 model: videoViews.entries
                                 delegate: MenuItem {
                                     required property var modelData
-                                    text: "Просмотр " + modelData.id.slice(0, 8)
+                                    text: "Просмотр " + modelData.id
                                     onTriggered: window.showDock(window.viewDocks[modelData.id])
                                 }
                                 onObjectAdded: (index, object) => viewsMenu.insertItem(index, object)
@@ -122,7 +122,6 @@ ApplicationWindow {
                         MenuItem { text: "Цвета и детекция"; onTriggered: showDock(visionDock) }
                         MenuItem { text: "Источники данных"; onTriggered: showDock(dataDock) }
                         MenuItem { text: "Журнал"; onTriggered: showDock(logsDock) }
-                        MenuItem { text: "Диагностика"; onTriggered: showDock(diagnosticsDock) }
                     }
                 }
                 ToolButton { objectName: "saveLayoutButton"; text: window.width >= 1100 ? "Сохранить раскладку" : "Сохранить"; onClicked: saveLayout() }
@@ -160,6 +159,20 @@ ApplicationWindow {
                         visible: controls.view.owns
                         enabled: controls.view.pending !== "control.release"
                         onClicked: controls.release()
+                    }
+                    Button {
+                        objectName: "toolbarManualModeButton"
+                        text: "Ручной режим"
+                        checkable: true
+                        checked: controls.view.manual
+                        enabled: controls.view.manual ? controls.view.pending !== "mode.set" : controls.view.canEnterManual
+                        onClicked: {
+                            checked = Qt.binding(function() { return controls.view.manual })
+                            if (controls.view.manual) controls.leaveManual()
+                            else controls.enterManual()
+                        }
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Включить ручное управление. Выключение переводит робота в IDLE и останавливает очередь тела; управление остаётся у оператора."
                     }
                     Button { text: "Завершить цикл"; enabled: controls.view.owns; onClicked: controls.stop(false) }
                     Button { objectName: "hardStopButton"; text: "СБРОС ОЧЕРЕДИ"; font.bold: true; enabled: controls.view.owns; onClicked: controls.stop(true) }
@@ -282,13 +295,6 @@ ApplicationWindow {
             title: "Журнал"
             LogsPanel { anchors.fill: parent; anchors.margins: 8 }
         }
-        KDDW.DockWidget {
-            id: diagnosticsDock
-            objectName: "diagnosticsDock"
-            uniqueName: "diagnostics"
-            title: "Диагностика"
-            DiagnosticsPanel { anchors.fill: parent; anchors.margins: 8 }
-        }
         Component.onCompleted: {
         window.applyMacPalette()
             addDockWidget(connectionDock, KDDW.KDDockWidgets.Location_OnLeft, null, Qt.size(330, 450))
@@ -305,7 +311,6 @@ ApplicationWindow {
             statusDock.addDockWidgetAsTab(localisationDock)
             statusDock.addDockWidgetAsTab(visionDock)
             statusDock.addDockWidgetAsTab(dataDock)
-            statusDock.addDockWidgetAsTab(diagnosticsDock)
             statusDock.setAsCurrentTab()
             addDockWidget(logsDock, KDDW.KDDockWidgets.Location_OnBottom, null, Qt.size(1100, 260))
             for (let entry of videoViews.entries) window.addViewer(entry.id)
