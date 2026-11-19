@@ -198,7 +198,7 @@ class VideoTests(unittest.TestCase):
         self.assertEqual(self.manager.detail('stream')['settings']['fps'], 59.94)
         self.assertFalse(self.manager.editable('camera', 'height'))
         self.start()
-        self.assertFalse(self.manager.editable('stream', 'bitrate'))
+        self.assertFalse(self.manager.editable('stream', 'bitrate_mbps'))
         self.robot.camera_running = True
         self.manager.refresh(); wait_until(lambda: not self.manager.pending)
         self.start('camera')
@@ -282,10 +282,10 @@ class VideoTests(unittest.TestCase):
     def test_settings_conflict_refreshes_without_stopping_other_viewers(self):
         self.manual(); self.start()
         self.robot.streams['stream']['receivers'] = 2
-        self.robot.streams['stream']['settings']['bitrate'] = 4000000
+        self.robot.streams['stream']['settings']['bitrate_mbps'] = 4
         self.manager.operation_failed('stream', 'settings_conflict: changed elsewhere')
         wait_until(lambda: not self.manager.pending)
-        self.assertEqual(self.manager.detail('stream')['settings']['bitrate'], 4000000)
+        self.assertEqual(self.manager.detail('stream')['settings']['bitrate_mbps'], 4)
         self.assertIn('settings_conflict', self.manager.error)
         self.assertFalse(any(m['op']=='videostream.stop' for m in self.robot.requests))
         self.assertEqual(self.manager.players['stream'].phase, 'receiving')

@@ -115,7 +115,7 @@ class Streams(QObject):
     outputsChanged = Signal()
     receiversChanged = Signal()
     openView = Signal(str)
-    settingApplied = Signal(str, str, object)
+    settingApplied = Signal(str, str, "QVariant")
 
     def __init__(self, session, control, log, parent=None):
         super().__init__(parent)
@@ -329,6 +329,8 @@ class Streams(QObject):
         try:
             info = self.details[name]
             value = setting_value(info["controls"][key], value)
+            if value == info["settings"].get(key):
+                return
             settings = info["settings"] | {key: value}
             if "max_fps" in settings and settings["max_fps"] > settings["fps"]:
                 raise ValueError("max_fps не может превышать fps")

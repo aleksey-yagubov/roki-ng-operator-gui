@@ -108,7 +108,7 @@ ScrollView {
             ColumnLayout {
                 anchors.fill: parent
                 Label {
-                    text: streams.view.canManage ? "Изменения применяются отдельно. После запуска доступны только live-поля."
+                    text: streams.view.canManage ? "Числа применяются по Enter или при выходе из поля; выбор — сразу. После запуска доступны только live-поля."
                         : "Для изменения настроек и запуска остановленного выхода получите управление."
                     Layout.fillWidth: true; wrapMode: Text.Wrap
                 }
@@ -120,7 +120,7 @@ ScrollView {
                         property bool canEdit: { streams.view; return streams.editable(root.selected, modelData) }
                         Layout.fillWidth: true
                         Label {
-                            text: modelData + (meta.fixed ? " (фиксировано)" : meta.live ? " (live)" : "")
+                            text: (modelData === "bitrate_mbps" ? "Битрейт, Мбит/с" : modelData) + (meta.fixed ? " (фиксировано)" : meta.live ? " (live)" : "")
                                 + (meta.min !== undefined ? " · " + meta.min + " … " + meta.max : "")
                             Layout.fillWidth: true; wrapMode: Text.Wrap
                         }
@@ -132,7 +132,11 @@ ScrollView {
                                 meta: parent.parent.meta
                                 initialValue: root.detail.settings?.[modelData]
                                 preserveDraft: true
+                                commitOnFinish: true
                                 enabled: parent.parent.canEdit
+                                onEdited: function(value) {
+                                    if (enabled) streams.update(root.selected, modelData, value)
+                                }
                                 Layout.fillWidth: true
                                 Connections {
                                     target: root
@@ -145,11 +149,6 @@ ScrollView {
                                             editor.resetValue(value)
                                     }
                                 }
-                            }
-                            Button {
-                                objectName: "videoApply-" + modelData
-                                text: "Применить"; visible: !meta.fixed; enabled: canEdit
-                                onClicked: streams.update(root.selected, modelData, editor.value)
                             }
                         }
                     }

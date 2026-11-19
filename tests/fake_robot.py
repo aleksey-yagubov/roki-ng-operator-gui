@@ -10,9 +10,9 @@ from operator_gui.transport import envelope
 
 
 def video_output(name):
-    settings = dict(width=800, height=650, fps=60., bitrate=2000000)
+    settings = dict(width=800, height=650, fps=60., bitrate_mbps=2)
     controls = dict(width=dict(type="int", fixed=True), height=dict(type="int", fixed=True),
-                    fps=dict(type="float", min=1, max=120), bitrate=dict(type="int", min=100000, max=20000000))
+                    fps=dict(type="float", min=1, max=120), bitrate_mbps=dict(type="float", min=0.1, max=20))
     if name == "stream":
         settings.update(sensor_width=1600, sensor_height=1300, sensor_depth=10)
         controls.update(width=dict(type="int", min=16, max=1600), height=dict(type="int", min=16, max=1300),

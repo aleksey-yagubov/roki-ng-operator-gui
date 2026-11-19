@@ -13,6 +13,7 @@ def test_video_editor_drafts_survive_polling():
 
 
 def exercise_qml():
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from PySide6.QtCore import QObject, QMetaObject, Q_ARG, Qt, QUrl
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlComponent, QQmlEngine, QQmlExpression
@@ -65,6 +66,36 @@ def exercise_qml():
     assert editor.property('value') == 'two'
     js('reset()')  # Stream selection explicitly discards the old stream's draft.
     assert editor.property('value') == 'one'
+    # Real Python -> QML confirmation must remain a number, not PyObjectWrapper.
+    from PySide6.QtCore import Signal
+    from operator_gui.video import Streams, setting_value
+    class Peer(QObject):
+        response = Signal(str, object, str)
+        failed = Signal(str, str, str)
+        changed = Signal()
+        welcomed = Signal(object)
+        barrierIssued = Signal()
+        connected = False
+        owns = False
+        pending = False
+    peer = Peer()
+    streams = Streams(peer, peer, lambda *args: None)
+    engine.rootContext().setContextProperty('streams', streams)
+    editor.setProperty('meta', {'type':'float', 'min':0.1, 'max':20})
+    js('streams.settingApplied.connect(function(name, key, value) { resetValue(value) })')
+    for value in (2, 0.55):
+        streams.settingApplied.emit('stream', 'bitrate_mbps', value)
+        assert setting_value({'type':'float'}, number.property('text')) == value
+    editor.setProperty('commitOnFinish', True)
+    edits = []
+    editor.edited.connect(edits.append)
+    number.forceActiveFocus()
+    QTest.keyClick(window, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    for key in (Qt.Key.Key_0, Qt.Key.Key_Comma, Qt.Key.Key_5, Qt.Key.Key_5):
+        QTest.keyClick(window, key)
+    assert not edits
+    QTest.keyClick(window, Qt.Key.Key_Return)
+    assert setting_value({'type':'float'}, edits[-1]) == 0.55
     window.close()
     editor.setParentItem(None)
     editor.deleteLater()
