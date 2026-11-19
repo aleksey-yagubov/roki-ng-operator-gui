@@ -64,7 +64,7 @@ class Transport(QObject):
         self.address = None
         self.phase = "disconnected"
         self.generation = self.ident = 0
-        self.operator_ip = None
+        self.operator_address = None
         self.last_tx = 0.
         self.drive_sequence = 0
         self.pending = {}
@@ -85,7 +85,7 @@ class Transport(QObject):
     @Slot()
     def _publish(self):
         self.stateChanged.emit(dict(phase=self.phase, rtt_ms=self.rtt_ms,
-                                    invalid_packets=self.invalid_packets, generation=self.generation, operator_ip=self.operator_ip))
+                                    invalid_packets=self.invalid_packets, generation=self.generation, operator_address=self.operator_address))
 
     @property
     def connected(self):
@@ -118,7 +118,7 @@ class Transport(QObject):
             self.phase = "connecting"
             self.ident = 0
             self.generation += 1
-            self.operator_ip = None
+            self.operator_address = None
             self.drive_sequence = 0
             self.rtt_ms = None
             self.invalid_packets = 0
@@ -151,7 +151,7 @@ class Transport(QObject):
         self.inbox.clear()
         self.inbox_dropped = 0
         self.generation += 1
-        self.operator_ip = None
+        self.operator_address = None
         self.phase = reason
         self.rtt_ms = None
         self.changed.emit()
@@ -306,7 +306,12 @@ class Transport(QObject):
                     or not 100 <= heartbeat <= 5000 or not heartbeat * 2 <= timeout <= 30000):
                 raise ValueError("Invalid heartbeat settings")
             self.pending.pop(ident)
-            self.operator_ip = str(ipaddress.IPv4Address(body["operator_ip"]))
+            host, port = body["operator_address"].rsplit(":", 1)
+            host = str(ipaddress.IPv4Address(host))
+            port = int(port)
+            if not 1 <= port <= 65535:
+                raise ValueError("Invalid operator UDP port")
+            self.operator_address = f"{host}:{port}"
             self.phase = "connected"
             self.heartbeat_seconds, self.timeout_seconds = heartbeat / 1000, timeout / 1000
             self.last_rx = time.monotonic()
@@ -362,7 +367,7 @@ class Session(QObject):
         self.rtt_ms = None
         self.invalid_packets = 0
         self.generation = 0
-        self.operator_ip = None
+        self.operator_address = None
         self.thread = QThread(self)
         self.thread.setObjectName("operator-udp")
         self.worker = Transport()
@@ -388,7 +393,7 @@ class Session(QObject):
         self.rtt_ms = state["rtt_ms"]
         self.invalid_packets = state["invalid_packets"]
         self.generation = state["generation"]
-        self.operator_ip = state["operator_ip"]
+        self.operator_address = state["operator_address"]
         # Per-response RTT is read by the UI clock. It is not a connection change.
         if (self.phase, self.invalid_packets, self.generation) != previous:
             self.changed.emit()

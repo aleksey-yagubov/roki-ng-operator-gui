@@ -35,18 +35,28 @@ ScrollView {
     }
     ColumnLayout {
         width: root.availableWidth
-        Button {
-            objectName: "videoCatalogButton"
-            text: "Запросить видеовыходы"
-            enabled: backend.view.connected && !streams.view.catalogBusy
-            onClicked: streams.refresh()
+        RowLayout {
+            Layout.fillWidth: true
+            Button {
+                objectName: "videoCatalogButton"
+                text: "Запросить список стримов"
+                enabled: backend.view.connected && !streams.view.catalogBusy
+                onClicked: streams.refresh()
+            }
+            Button {
+                objectName: "videoInformationButton"
+                text: "Запросить информацию"
+                enabled: backend.view.connected && root.selected !== "" && !root.busy
+                         && !streams.view.busyKeys.includes("status:" + root.selected)
+                onClicked: streams.inspect(root.selected)
+            }
         }
         SelectableLabel { text: streams.view.error; visible: text.length > 0; Layout.fillWidth: true; wrapMode: Text.Wrap }
         ComboBox {
             objectName: "videoTransmissionList"
             model: streams.outputs; textRole: "label"; Layout.fillWidth: true
             currentIndex: model.findIndex(s => s.name === root.selected)
-            displayText: currentIndex >= 0 ? currentText : "Сначала запросите видеовыходы"
+            displayText: currentIndex >= 0 ? currentText : "Сначала запросите список стримов"
             onActivated: root.selected = model[currentIndex].name
         }
         Label {

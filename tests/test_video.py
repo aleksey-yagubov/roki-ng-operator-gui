@@ -57,7 +57,9 @@ class VideoTests(unittest.TestCase):
         wait_until(lambda: self.controller.control.view['manual'] and not self.controller.control.pending)
         self.manager.refresh()
         wait_until(lambda: bool(self.manager.names) and not self.manager.pending)
-        self.manager.timer.stop()
+        for name in self.manager.names:
+            self.manager.select(name)
+            wait_until(lambda: not self.manager.pending)
 
     def start(self, name='stream', port=0):
         self.manager.watch(name, port, 'avdec_h264')
@@ -70,9 +72,20 @@ class VideoTests(unittest.TestCase):
         self.manager.refresh()
         wait_until(lambda: len(self.manager.names) == 3 and not self.manager.pending)
         self.assertEqual(self.manager.names, ['stream', 'camera', 'localisation'])
-        self.assertFalse(self.manager.detail('camera')['available'])
+        self.assertNotIn('settings', self.manager.detail('camera'))
         self.assertFalse(self.manager.players)
-        self.assertTrue(all(m['body']['limit'] == 1 for m in self.robot.requests if m['op'] == 'videostream.list'))
+        self.manager.select('camera')
+        wait_until(lambda: not self.manager.pending)
+        self.assertFalse(self.manager.detail('camera')['available'])
+        self.assertIn('controls', self.manager.detail('camera'))
+        before = len([m for m in self.robot.requests if m['op'].startswith('videostream.')])
+        self.manager.select('camera')
+        from PySide6.QtTest import QTest
+        QTest.qWait(2200)
+        self.assertEqual(before, len([m for m in self.robot.requests if m['op'].startswith('videostream.')]))
+        self.manager.inspect('camera')
+        wait_until(lambda: not self.manager.pending)
+        self.assertEqual(before + 1, len([m for m in self.robot.requests if m['op'].startswith('videostream.')]))
 
     def test_embedded_subscription_without_catalog_or_external_view(self):
         self.connect()
@@ -97,6 +110,10 @@ class VideoTests(unittest.TestCase):
         self.start()
         self.assertEqual(len(self.controller.video_views.entries), 1)
         self.assertEqual(sum(m['op'] == 'videostream.subscribe' for m in self.robot.requests), 1)
+        before = len([m for m in self.robot.requests if m['op'].startswith('videostream.')])
+        from PySide6.QtTest import QTest
+        QTest.qWait(2200)
+        self.assertEqual(before, len([m for m in self.robot.requests if m['op'].startswith('videostream.')]))
 
     def test_unchanged_catalogs_and_stats_do_not_reset_selectors(self):
         self.manual(); p = self.start()
@@ -192,7 +209,7 @@ class VideoTests(unittest.TestCase):
         self.manager.update('camera', 'max_fps', 100)
         self.assertIn('max_fps', self.manager.error)
 
-    def test_background_status_keeps_editors_enabled_and_cannot_undo_apply(self):
+    def test_explicit_status_cannot_undo_newer_apply(self):
         self.manual()
         from copy import deepcopy
         old = deepcopy(self.manager.detail('stream'))
@@ -239,13 +256,16 @@ class VideoTests(unittest.TestCase):
         wait_until(lambda: self.manager.players['stream'].phase == 'receiving')
         self.assertEqual(len({m['id'] for m in self.robot.requests if m['op']=='videostream.subscribe'}), 1)
 
-    def test_reconnect_refreshes_without_restarting(self):
+    def test_reconnect_waits_for_explicit_catalog_without_restarting(self):
         self.manual(); self.start()
         before = sum(m['op']=='videostream.subscribe' for m in self.robot.requests)
         self.manager.reset()
         wait_until(lambda: not self.manager.pending)
-        self.assertTrue(self.manager.names)
+        self.assertFalse(self.manager.names)
         self.assertFalse(self.manager.view['active'])
+        self.assertEqual(sum(m['op']=='videostream.subscribe' for m in self.robot.requests), before)
+        self.manager.refresh()
+        wait_until(lambda: bool(self.manager.names) and not self.manager.pending)
         self.assertEqual(sum(m['op']=='videostream.subscribe' for m in self.robot.requests), before)
 
     def test_cancel_pending_subscribe_compensates_after_confirmation(self):
