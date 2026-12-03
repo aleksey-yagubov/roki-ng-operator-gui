@@ -198,7 +198,8 @@ KDDockWidgets не собираются: PySide6 загружает нативн
 
 Переносимость проверена только между каталогами на одном ноутбуке.
 Этот бинарник не объявляется совместимым со всеми Linux-дистрибутивами,
-другими версиями Qt или Windows. Нативную часть под Windows ещё не собирали.
+другими версиями Qt или Windows. Отдельные автономные сборки macOS/Windows
+описаны в [docs/STANDALONE.md](docs/STANDALONE.md).
 `requirements.txt` фиксирует проверенную версию PySide6, но не заменяет
 согласование нативных Qt/GStreamer-плагинов. Не смешивать без проверки
 системный Qt и другую копию Qt из pip-wheel.
@@ -283,3 +284,11 @@ roki2met, слот 31). GUI получает варианты из `params.descr
 В Simple football и ball_kick_test локализация не используется независимо от
 сохранённого флажка; для этих режимов переключатель недоступен.
 Нужен runtime с этим параметром; автоматического назначения своих ворот по цвету нет.
+
+## Автономное приложение FPV Roki
+
+Упаковка для macOS и сценарий Windows-сборки: [docs/STANDALONE.md](docs/STANDALONE.md).
+Готовые пакеты: [FPV Roki 1.0.0](https://github.com/dimaystinov/Roki2_Full/releases/tag/fpv-roki-v1.0.0).
+Mac — Apple Silicon / macOS 26+; Windows — x64, автономный ZIP.
+Windows-сборка прошла 131 unit-тест, полный GUI и локальный RTP/H.264 в CI.
+Ограничения QML-движка Windows и подписи пакетов указаны в инструкции.

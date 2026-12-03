@@ -39,3 +39,8 @@ scripts/install_gstreamer_macos.sh
 
 Установлено и проверено: GStreamer 1.28.7, PyGObject 3.58.0 в .deps/macos/venv. Реальный MediaWorker принял локальные RTP H.264 и JPEG и выдал QImage 320×240; 13 тестов видео/настроек прошли. Физическая камера робота в этой проверке не участвовала.
 run_macos.sh добавляет Homebrew lib в DYLD_FALLBACK_LIBRARY_PATH для загрузки библиотек, названных в GI typelibs.
+
+## Автономная поставка
+
+Новая автономная упаковка, проверка зависимостей и ограничения платформ описаны
+в [STANDALONE.md](STANDALONE.md). Предыдущий раздел относится к запуску из исходников.

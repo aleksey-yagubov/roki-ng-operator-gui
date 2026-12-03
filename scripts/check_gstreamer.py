@@ -15,7 +15,7 @@ app = QCoreApplication([])
 Gst.init(None)
 print('PyGObject', gi.__version__, Gst.version_string(), flush=True)
 for codec, decoder, encoder, payloader in (
-    ('H264', 'avdec_h264', 'openh264enc bitrate=2000000 gop-size=15 ! h264parse', 'rtph264pay config-interval=1'),
+    ('H264', 'avdec_h264', 'x264enc bitrate=2000 key-int-max=15 tune=zerolatency speed-preset=ultrafast ! h264parse', 'rtph264pay config-interval=1'),
 ):
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
         probe.bind(('127.0.0.1', 0))

@@ -6,3 +6,13 @@ __pycache__/
 .venv/
 .env
 .env.*
+
+# Автономные дистрибутивы
+build/
+dist/
+sim/latest_trace.jsonl
+sim/fpv_profile/
+
+
+
+/.deps
