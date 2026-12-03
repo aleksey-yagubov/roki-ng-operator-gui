@@ -83,6 +83,7 @@ class Control(QObject):
         self.job_timer = QTimer(self)
         self.job_timer.setInterval(500)
         self.job_timer.timeout.connect(self.refreshJob)
+        self.job_timer.timeout.connect(self.refreshHead)
         self.job_timer.start()
         self.changed.connect(self.headChanged.emit)
         self.barrierIssued.connect(self._invalidate_head)
@@ -453,7 +454,7 @@ class Control(QObject):
         if not relevant and op != self.pending and not (result.get("job_id") and result.get("accepted")):
             return
         if op == "session.heartbeat" and "owner" in result:
-            owned = result["owner"] == self.session.operator_address
+            owned = result["owner"] == self.session.operator_ip
             if owned != self._owned:
                 self._owned = owned
                 if not owned:
@@ -467,7 +468,7 @@ class Control(QObject):
         if op == self.pending:
             self.pending = ""
         if op == "control.acquire":
-            self._owned = result.get("owner") == self.session.operator_address
+            self._owned = result.get("owner") == self.session.operator_ip
             self._invalidate_head()
         elif op == "control.release":
             self._owned = False
@@ -482,7 +483,7 @@ class Control(QObject):
                 self.stopInput()
         elif op == "system.status":
             self.mode = result.get("state", self.mode)
-            if self._owned and result.get("owner") != self.session.operator_address:
+            if self._owned and result.get("owner") != self.session.operator_ip:
                 self._owned = False
             if not self.owns or self.mode != "MANUAL":
                 self.stopInput()

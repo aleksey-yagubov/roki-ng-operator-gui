@@ -144,14 +144,6 @@ ScrollView {
                     Layout.fillWidth: true
                     Label { text: controls.headUi.known ? "Цель: " + controls.headUi.targetPan + " / " + controls.headUi.targetTilt + " ticks" : "Цель головы неизвестна" }
                     Label { text: controls.headUi.dirty ? "Черновик: нажмите Apply" : "Заданные ticks, не измеренная позиция" }
-                    Button {
-                        objectName: "headRefreshTarget"
-                        text: "Запросить цель головы"
-                        enabled: controls.headUi.canSend
-                        onClicked: controls.refreshHead()
-                        ToolTip.visible: hovered
-                        ToolTip.text: "Разовый запрос заданных pan/tilt, не измеренных углов серв. Автоматического опроса нет."
-                    }
                     Label { text: "Pan: " + controls.headUi.pan }
                     Slider { objectName: "headPan"; Layout.fillWidth: true; from: -2666; to: 2666; stepSize: 1; value: controls.headUi.pan; onMoved: controls.setHeadUi(Math.round(value), controls.headUi.tilt) }
                     Label { text: "Tilt: " + controls.headUi.tilt }

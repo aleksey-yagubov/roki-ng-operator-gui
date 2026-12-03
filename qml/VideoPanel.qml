@@ -35,28 +35,18 @@ ScrollView {
     }
     ColumnLayout {
         width: root.availableWidth
-        RowLayout {
-            Layout.fillWidth: true
-            Button {
-                objectName: "videoCatalogButton"
-                text: "Запросить список стримов"
-                enabled: backend.view.connected && !streams.view.catalogBusy
-                onClicked: streams.refresh()
-            }
-            Button {
-                objectName: "videoInformationButton"
-                text: "Запросить информацию"
-                enabled: backend.view.connected && root.selected !== "" && !root.busy
-                         && !streams.view.busyKeys.includes("status:" + root.selected)
-                onClicked: streams.inspect(root.selected)
-            }
+        Button {
+            objectName: "videoCatalogButton"
+            text: "Запросить видеовыходы"
+            enabled: backend.view.connected && !streams.view.catalogBusy
+            onClicked: streams.refresh()
         }
         SelectableLabel { text: streams.view.error; visible: text.length > 0; Layout.fillWidth: true; wrapMode: Text.Wrap }
         ComboBox {
             objectName: "videoTransmissionList"
             model: streams.outputs; textRole: "label"; Layout.fillWidth: true
             currentIndex: model.findIndex(s => s.name === root.selected)
-            displayText: currentIndex >= 0 ? currentText : "Сначала запросите список стримов"
+            displayText: currentIndex >= 0 ? currentText : "Сначала запросите видеовыходы"
             onActivated: root.selected = model[currentIndex].name
         }
         Label {
@@ -108,7 +98,7 @@ ScrollView {
             ColumnLayout {
                 anchors.fill: parent
                 Label {
-                    text: streams.view.canManage ? "Числа применяются по Enter или при выходе из поля; выбор — сразу. После запуска доступны только live-поля."
+                    text: streams.view.canManage ? "Изменения применяются отдельно. После запуска доступны только live-поля."
                         : "Для изменения настроек и запуска остановленного выхода получите управление."
                     Layout.fillWidth: true; wrapMode: Text.Wrap
                 }
@@ -120,7 +110,7 @@ ScrollView {
                         property bool canEdit: { streams.view; return streams.editable(root.selected, modelData) }
                         Layout.fillWidth: true
                         Label {
-                            text: (modelData === "bitrate_mbps" ? "Битрейт, Мбит/с" : modelData) + (meta.fixed ? " (фиксировано)" : meta.live ? " (live)" : "")
+                            text: modelData + (meta.fixed ? " (фиксировано)" : meta.live ? " (live)" : "")
                                 + (meta.min !== undefined ? " · " + meta.min + " … " + meta.max : "")
                             Layout.fillWidth: true; wrapMode: Text.Wrap
                         }
@@ -132,11 +122,7 @@ ScrollView {
                                 meta: parent.parent.meta
                                 initialValue: root.detail.settings?.[modelData]
                                 preserveDraft: true
-                                commitOnFinish: true
                                 enabled: parent.parent.canEdit
-                                onEdited: function(value) {
-                                    if (enabled) streams.update(root.selected, modelData, value)
-                                }
                                 Layout.fillWidth: true
                                 Connections {
                                     target: root
@@ -149,6 +135,11 @@ ScrollView {
                                             editor.resetValue(value)
                                     }
                                 }
+                            }
+                            Button {
+                                objectName: "videoApply-" + modelData
+                                text: "Применить"; visible: !meta.fixed; enabled: canEdit
+                                onClicked: streams.update(root.selected, modelData, editor.value)
                             }
                         }
                     }

@@ -10,9 +10,9 @@ from operator_gui.transport import envelope
 
 
 def video_output(name):
-    settings = dict(width=800, height=650, fps=60., bitrate_mbps=2)
+    settings = dict(width=800, height=650, fps=60., bitrate=2000000)
     controls = dict(width=dict(type="int", fixed=True), height=dict(type="int", fixed=True),
-                    fps=dict(type="float", min=1, max=120), bitrate_mbps=dict(type="float", min=0.1, max=20))
+                    fps=dict(type="float", min=1, max=120), bitrate=dict(type="int", min=100000, max=20000000))
     if name == "stream":
         settings.update(sensor_width=1600, sensor_height=1300, sensor_depth=10)
         controls.update(width=dict(type="int", min=16, max=1600), height=dict(type="int", min=16, max=1300),
@@ -27,11 +27,12 @@ def video_output(name):
 
 
 class FakeRobot:
-    def __init__(self):
+    def __init__(self, port=0, robot_id="LOCAL-TEST"):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        self.sock.bind(("127.0.0.1", 0))
+        self.sock.bind(("127.0.0.1", port))
         self.sock.settimeout(0.05)
         self.port = self.sock.getsockname()[1]
+        self.robot_id = robot_id
         self.stop_event = threading.Event()
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.requests = []
@@ -110,7 +111,9 @@ class FakeRobot:
         while not self.stop_event.is_set():
             try:
                 raw, address = self.sock.recvfrom(1401)
-            except socket.timeout:
+            except (socket.timeout, ConnectionResetError):
+                # Windows сообщает ICMP от уже закрытого UDP-клиента через recvfrom.
+                # Сервер остаётся доступен следующему подключению теста.
                 continue
             try:
                 message = msgpack.unpackb(raw, raw=False)
@@ -122,11 +125,11 @@ class FakeRobot:
                 self.client = address
                 op, ident = message.get("op", message["kind"]), message.get("id", 0)
                 if message["kind"] == "sample":
-                    assert op == "motion.drive" and self.owner == f"{address[0]}:{address[1]}"
+                    assert op == "motion.drive" and self.owner == address[0]
                     continue
                 if op == "hello":
                     assert "versions" not in message["body"]
-                    body = dict(robot_id="LOCAL-TEST", operator_address=f"{address[0]}:{address[1]}", heartbeat_ms=500,
+                    body = dict(robot_id=self.robot_id, operator_ip=address[0], heartbeat_ms=500,
                                 session_timeout_ms=2000, drive_timeout_ms=350, state=self.mode,
                                 max_datagram=1400)
                     self._send(envelope("welcome", "hello", body, ident), address)
@@ -134,14 +137,23 @@ class FakeRobot:
                 assert "session" not in message and "token" not in message
                 key = (address, ident)
                 if key not in self.cache:
-                    self.cache[key] = envelope("response", op, {"result": self._result(op, message["body"])},
-                                               ident)
+                    try:
+                        payload = {"result": self._result(op, message["body"])}
+                    except Exception as exc:
+                        if not hasattr(exc, "as_dict"):
+                            raise
+                        payload = {"error": exc.as_dict()}
+                    self.cache[key] = envelope("response", op, payload, ident)
                 if op in self.drop_once:
                     self.drop_once.remove(op)
                     continue
                 self._send(self.cache[key], address)
             except Exception as exc:
                 self.errors.append(repr(exc))
+
+    def video_availability(self):
+        return dict(stream=not self.camera_running, camera=self.camera_running,
+                    localisation=self.localisation_running)
 
     def _result(self, op, body):
         if op == "session.heartbeat":
@@ -158,7 +170,7 @@ class FakeRobot:
                         **({"localisation":{"mode":"stationary_correction"}} if self.localisation_enabled else {}))
         if op in ("game.start", "game.stop", "game.status", "game.pause", "game.resume", "game.pickup"):
             if op != "game.status":
-                assert self.owner == f"{self.client[0]}:{self.client[1]}"
+                assert self.owner == self.client[0]
             if op == "game.start":
                 assert self.mode == "MANUAL" or (self.mode == 'GAME' and self.game_pickup and self.game_ready)
                 assert body['strategy'] in ('FIRA_penalty_Goalkeeper', 'forward', 'ball_kick_test', 'simple_football', 'simple_goalkeeper', 'danger_football')
@@ -195,12 +207,12 @@ class FakeRobot:
         if op.startswith('localisation.'):
             assert self.localisation_enabled
             if op=='localisation.start':
-                assert self.owner==f"{self.client[0]}:{self.client[1]}" and self.mode=='MANUAL'
-                assert self.owner == f"{self.client[0]}:{self.client[1]}"
+                assert self.owner==self.client[0] and self.mode=='MANUAL'
+                assert self.owner == self.client[0]
                 assert len(body['prior'])==3
                 self.localisation_running=True
             elif op=='localisation.stop':
-                assert self.owner == f"{self.client[0]}:{self.client[1]}"
+                assert self.owner == self.client[0]
                 self.localisation_running=False
             return dict(state='ready',running=self.localisation_running,mode='visual_pose',
                         age_ms=self.localisation_age,error=None,configuration_id='a'*16,
@@ -222,7 +234,7 @@ class FakeRobot:
             return dict(values=body["values"],saved=op.endswith("save"))
         if op in ("camera.start","camera.stop","camera.status"):
             if op!="camera.status":
-                assert self.owner == f"{self.client[0]}:{self.client[1]}"
+                assert self.owner == self.client[0]
                 self.camera_running=op=="camera.start"
             return dict(running=self.camera_running,sequence=12,frame_duration_us=16667,
                         requested_controls=dict(exposure_us=self.camera_exposure),
@@ -233,24 +245,23 @@ class FakeRobot:
             start, limit = body.get("offset", 0), body.get("limit", 12)
             return dict(items=items[start:start+limit], next_offset=start+limit if start+limit<len(items) else None)
         if op.startswith("videostream."):
-            available = dict(stream=not self.camera_running, camera=self.camera_running,
-                             localisation=self.localisation_running)
+            available = self.video_availability()
             for name, item in self.streams.items():
                 item["available"] = available.get(name, True)
                 item["reason"] = "" if item["available"] else "producer_unavailable"
             if op == "videostream.list":
+                assert body["limit"] == 1
                 start = body["offset"]
-                end = start + body['limit']
-                items = [{k: v[k] for k in ('name', 'title')} for v in self.streams.values()]
-                return deepcopy(dict(items=items[start:end], total=len(items),
-                                     next_offset=end if end<len(items) else None))
+                items = list(self.streams.values())
+                return deepcopy(dict(items=items[start:start+1], total=len(items),
+                                     next_offset=start+1 if start+1<len(items) else None))
             if op == "videostream.capabilities":
                 return dict(mtu=1400, max_receivers=4, exact_osd=False, rtcp=False)
             item = self.streams[body["name"]]
             if op == "videostream.subscribe":
                 assert "settings" not in body
                 if item["state"] not in ("starting", "running"):
-                    assert self.owner == f"{self.client[0]}:{self.client[1]}" and item["available"]
+                    assert self.owner == self.client[0] and item["available"]
                     self.video_run += 1
                     item.update(state="running", ssrc=1234+self.video_run)
                 if not item["subscribed"]:
@@ -264,10 +275,10 @@ class FakeRobot:
                 if not item["receivers"]:
                     item.update(state="stopped", producer=dict(requested=False, publishing=False))
             elif op == "videostream.stop":
-                assert self.owner == f"{self.client[0]}:{self.client[1]}"
+                assert self.owner == self.client[0]
                 item.update(state="stopped", subscribed=False, receivers=0, producer=dict(requested=False, publishing=False))
             elif op == "videostream.update":
-                assert self.owner == f"{self.client[0]}:{self.client[1]}"
+                assert self.owner == self.client[0]
                 for key, value in body["settings"].items():
                     meta = item["controls"][key]
                     assert not meta.get("fixed")
@@ -275,8 +286,7 @@ class FakeRobot:
                     item["settings"][key] = value
             else:
                 assert op == "videostream.status", op
-            excluded = ('destination',) if op == 'videostream.status' else ('controls', 'title', 'destination')
-            return deepcopy({k:v for k,v in item.items() if k not in excluded})
+            return deepcopy({k:v for k,v in item.items() if k not in ("controls", "title", "destination")})
         if op == "data.list":
             return {"items": [dict(name=t, kind="state", max_rate_hz=10)
                               for t in ("system.workers", "motion.state", "camera.state", "detection.state")]
@@ -320,12 +330,12 @@ class FakeRobot:
             return {"key": body["key"], "value": self.values.get(body["key"],
                     'software' if body['key'] == 'motion.kick_type' else -1500)}
         if op == "control.acquire":
-            self.owner = f"{self.client[0]}:{self.client[1]}"
+            self.owner = self.client[0]
             return {"owner": self.owner}
         if op == "job.status":
             return self.jobs[body["job_id"]]
         if op in ("mode.set", "params.set", "test.start", "control.release") or op.startswith("motion."):
-            assert self.owner == f"{self.client[0]}:{self.client[1]}"
+            assert self.owner == self.client[0]
             if op == "mode.set":
                 self.mode = body["mode"]
                 if self.mode == "IDLE":

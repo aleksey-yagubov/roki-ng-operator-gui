@@ -67,8 +67,7 @@ class OperatorTests(unittest.TestCase):
                          {"hello", "log.subscribe", "session.heartbeat", "data.subscribe"})
         self.assertEqual([m["body"] for m in self.robot.requests if m["op"] == "data.subscribe"],
                          [{"topic": "body.power", "rate_hz": 1}])
-        self.assertEqual(self.controller.transport.operator_address,
-                         f"127.0.0.1:{self.robot.client[1]}")
+        self.assertEqual(self.controller.transport.operator_ip, "127.0.0.1")
         self.assertNotEqual(self.controller.transport.worker.thread(), QThread.currentThread())
         self.assertEqual(self.controller.logs.thread(), QThread.currentThread())
         self.controller.disconnectRobot()
@@ -124,7 +123,7 @@ class OperatorTests(unittest.TestCase):
         c.camera.changed.connect(lambda: changes.append("camera"))
         session = c.transport
         state = dict(phase=session.phase, invalid_packets=session.invalid_packets,
-                     generation=session.generation, operator_address=session.operator_address, rtt_ms=1.)
+                     generation=session.generation, operator_ip=session.operator_ip, rtt_ms=1.)
         for i in range(100):
             session._state(dict(state, rtt_ms=float(i)))
             session.response.emit("videostream.list", {"items": []}, "streams:unused")

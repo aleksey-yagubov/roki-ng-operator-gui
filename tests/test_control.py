@@ -19,7 +19,6 @@ class ControlTests(unittest.TestCase):
         self.assertEqual(self.robot.mode, "GAME")
         c.enterManual()
         wait_until(lambda: c.view["manual"] and not c.pending)
-        c.refreshHead()
         wait_until(lambda: c.headUi["known"])
         return c
 
@@ -27,7 +26,7 @@ class ControlTests(unittest.TestCase):
         c = self.manual()
         c.notification("control.revoked", {"reason": "operator_takeover"})
         self.assertFalse(c.owns)
-        c._response("session.heartbeat", {"state": "MANUAL", "owner": self.controller.transport.operator_address}, "")
+        c._response("session.heartbeat", {"state": "MANUAL", "owner": self.controller.transport.operator_ip}, "")
         self.assertTrue(c.owns)
         c._response("session.heartbeat", {"state": "MANUAL", "owner": None}, "")
         self.assertFalse(c.owns)
@@ -98,7 +97,7 @@ class ControlTests(unittest.TestCase):
         self.assertFalse(c.held)
         self.assertFalse(c.view["manual"])
         self.assertEqual(self.robot.jobs[ident]["status"], "cancelled")
-        self.assertEqual(self.robot.owner, self.controller.transport.operator_address)
+        self.assertEqual(self.robot.owner, self.robot.client[0])
         c.enterManual()
         wait_until(lambda: c.view["manual"] and not c.pending)
         self.assertFalse(c.held)
@@ -271,8 +270,6 @@ class ControlTests(unittest.TestCase):
             self.robot.jobs[c.job["job_id"]]["status"] = "completed"
             c.refreshJob()
             wait_until(lambda: not c.moving)
-            self.assertFalse(c.headUi['known'])
-            c.refreshHead()
             wait_until(lambda: c.head_target == target and c.headUi["canNudge"])
             self.assertEqual((c.pan, c.tilt), (target["pan"], target["tilt"]))
         old_context = f"head-state:{c.head_revision}"
@@ -286,9 +283,6 @@ class ControlTests(unittest.TestCase):
         c.acquire()
         wait_until(lambda: c.owns and not c.pending)
         c.enterManual()
-        wait_until(lambda: c.view['manual'] and not c.pending)
-        self.assertFalse(c.headUi['known'])
-        c.refreshHead()
         wait_until(lambda: c.head_target == self.robot.head)
         self.assertEqual((c.pan, c.tilt), (-300, -900))
 

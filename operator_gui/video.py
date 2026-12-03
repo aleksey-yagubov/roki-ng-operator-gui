@@ -115,7 +115,7 @@ class Streams(QObject):
     outputsChanged = Signal()
     receiversChanged = Signal()
     openView = Signal(str)
-    settingApplied = Signal(str, str, "QVariant")
+    settingApplied = Signal(str, str, object)
 
     def __init__(self, session, control, log, parent=None):
         super().__init__(parent)
@@ -128,10 +128,15 @@ class Streams(QObject):
         self.error = ""
         self.capabilities = {}
         self.operations = set()
+        self.watching = False
         self.selected = ""
         self._connected = session.connected
         self._permissions = (session.connected, control.owns, bool(control.pending))
         self.changed.connect(self._sync_catalogs)
+        self.timer = QTimer(self)
+        self.timer.setInterval(1000)
+        self.timer.timeout.connect(self.poll)
+        self.timer.start()
         session.response.connect(self.response)
         session.failed.connect(self.failed)
         session.changed.connect(self.connection)
@@ -212,7 +217,7 @@ class Streams(QObject):
     def refresh(self):
         if not self.session.connected or self.view["catalogBusy"]:
             return
-        self.error = ""
+        self.error, self.watching = "", True
         if self.operations:
             self.catalog()
         else:
@@ -222,6 +227,7 @@ class Streams(QObject):
                             "videostream.unsubscribe", "videostream.update", "videostream.stop"}
                 if not required <= self.operations:
                     self.operations.clear()
+                    self.watching = False
                     self.problem("На роботе нет нужных операций videostream. Обновите runtime вместе с GUI.")
                     return
                 self.request("videostream.capabilities", {}, "capabilities", self.got_capabilities)
@@ -235,9 +241,10 @@ class Streams(QObject):
     def catalog(self):
         if self.busy("catalog"):
             return
+        revisions = dict(self.revisions)
         def loaded(items):
             if not all(isinstance(s, dict) and isinstance(s.get("name"), str)
-                       and isinstance(s.get("title"), str)
+                       and isinstance(s.get("settings"), dict) and isinstance(s.get("controls"), dict)
                        for s in items):
                 raise ValueError("Некорректное описание видеовыхода")
             names = [s["name"] for s in items]
@@ -245,14 +252,18 @@ class Streams(QObject):
                 raise ValueError("Повтор имени видеовыхода")
             self.names = names
             for s in items:
-                self.details[s["name"]] = self.details.get(s["name"], {}) | {k: s[k] for k in ('name', 'title')}
+                if revisions.get(s['name']) != self.revisions.get(s['name']):
+                    continue  # Do not overwrite an update with an older catalog read.
+                self.details[s["name"]] = self.details.get(s["name"], {}) | s
             for n in list(self.details):
                 if n not in names:
                     del self.details[n]
                     if n in self.players:
                         self.players[n].close("Видеовыход больше не объявлен")
             self.changed.emit()
-        self.pages("videostream.list", "catalog", 8, loaded)
+            if self.selected in names:
+                self.inspect(self.selected)
+        self.pages("videostream.list", "catalog", 1, loaded)
 
     def remember(self, result):
         name = result["name"]
@@ -278,7 +289,7 @@ class Streams(QObject):
     @Slot(str)
     def select(self, name):
         self.selected = name
-        if name in self.details and 'controls' not in self.details[name]:
+        if name in self.details:
             self.inspect(name)
 
     def inspect_result(self, result):
@@ -329,8 +340,6 @@ class Streams(QObject):
         try:
             info = self.details[name]
             value = setting_value(info["controls"][key], value)
-            if value == info["settings"].get(key):
-                return
             settings = info["settings"] | {key: value}
             if "max_fps" in settings and settings["max_fps"] > settings["fps"]:
                 raise ValueError("max_fps не может превышать fps")
@@ -481,6 +490,15 @@ class Streams(QObject):
         self.request("videostream.stop", dict(name=name),
                      name, self.inspect_result, lambda reason: self.operation_failed(name, reason))
 
+    def poll(self):
+        if not self.session.connected:
+            return
+        if self.watching and self.operations:
+            self.catalog()
+        for name, p in self.players.items():
+            if p.phase == "receiving":
+                self.inspect(name)
+
     def response(self, op, result, context):
         pending = self.pending.pop(context, None)
         if pending:
@@ -521,6 +539,8 @@ class Streams(QObject):
         for p in self.players.values():
             p.close("Новая сессия или перезапуск робота")
         self.changed.emit()
+        if self.watching:
+            self.refresh()
 
     def connection(self):
         if self._connected == self.session.connected:
@@ -535,5 +555,6 @@ class Streams(QObject):
         self.changed.emit()
 
     def shutdown(self):
+        self.timer.stop()
         for p in self.players.values():
             p.shutdown()
