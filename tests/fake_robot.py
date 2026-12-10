@@ -48,6 +48,7 @@ class FakeRobot:
         self.game_running = True
         self.mode = "GAME"
         self.owner = None
+        self.servo_units = {"pan": 0, "tilt": 25}
         self.jobs = {}
         self.values = {}
         self.head = {"pan": 0, "tilt": 0}
@@ -113,7 +114,7 @@ class FakeRobot:
             except socket.timeout:
                 continue
             try:
-                message = msgpack.unpackb(raw, raw=False)
+                message = msgpack.unpackb(raw, raw=False, strict_map_key=False)
                 message.setdefault('body', {})
                 assert "v" not in message
                 self.requests.append(dict(message, op=message.get("op", message["kind"])))
@@ -289,6 +290,14 @@ class FakeRobot:
         if op == "data.unsubscribe":
             self.subscriptions.pop(body["subscription_id"], None)
             return {}
+        if op == "motion.joints":
+            items = [dict(unit=self.servo_units["pan"], name="head_rotate", units="zubr", min=-4094, max=4094),
+                     dict(unit=self.servo_units["tilt"], name="head_tilt", units="zubr", min=-1459, max=3993)]
+            for item in items:
+                item.update(id=item["unit"] // 2, sio=item["unit"] % 2 + 1)
+            offset = body.get("offset", 0)
+            # Exercise pagination even for the small fake model.
+            return dict(items=items[offset:offset+1], next_offset=1 if offset == 0 else None, total=2)
         if op in ("motion.slots", "params.keys"):
             items = ([f"slot_{i:02}" for i in range(57)] if op == "motion.slots"
                      else ["head.field_tilt", "motion.max_step_mm", "logging.stdout_enabled"])
@@ -344,9 +353,12 @@ class FakeRobot:
                 for job in self.jobs.values():
                     job["status"] = "cancelled"
                 return {"stopped": True}
-            if op == "motion.head":
-                self.head.update({axis: body[axis] for axis in ("pan", "tilt") if axis in body})
-                return {"accepted": True, "target": dict(self.head)}
+            if op == "motion.servos":
+                for axis, sign in (("pan", 1), ("tilt", -1)):
+                    unit = self.servo_units[axis]
+                    if unit in body:
+                        self.head[axis] = round(body[unit] / 1.536 * sign)
+                return {"accepted": True, "targets": {k: v for k, v in body.items() if type(k) is int}}
             assert self.mode == "MANUAL"
             job_id = str(len(self.jobs) + 1)
             self.jobs[job_id] = dict(job_id=job_id, operation=op, status="running", progress=0)

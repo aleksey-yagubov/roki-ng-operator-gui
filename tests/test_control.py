@@ -38,7 +38,8 @@ class ControlTests(unittest.TestCase):
         for _ in range(10):
             c.jump("turn_left")
         wait_until(lambda: c.moving and not c.pending)
-        self.assertEqual([m["op"] for m in self.robot.requests if m["op"].startswith("motion.")], ["motion.pose"])
+        self.assertEqual([m["op"] for m in self.robot.requests
+                          if m["op"].startswith("motion.") and m["op"] != "motion.joints"], ["motion.pose"])
         c.stop(True)
         wait_until(lambda: not c.pending and not c.moving)
         c.jump("turn_left")
@@ -210,13 +211,54 @@ class ControlTests(unittest.TestCase):
         wait_until(lambda: c.pan == 0 and c.tilt == 0)
         self.assertEqual(c.headUi["pan"], 0)
         c.nudgeHead("up")
-        wait_until(lambda: c.tilt == 250 and not c.pending)
+        wait_until(lambda: c.tilt == -250 and not c.pending)
         c.nudgeHead("down")
         wait_until(lambda: c.tilt == 0 and not c.pending)
         c.nudgeHead("left")
         wait_until(lambda: c.pan == 250 and not c.pending)
         c.nudgeHead("right")
         wait_until(lambda: c.pan == 0 and not c.pending)
+
+    def test_head_uses_complete_catalog_and_reloads_after_reconnect(self):
+        # A synthetic layout deliberately differs from both deployed robots.
+        self.robot.servo_units = {"pan": 4, "tilt": 9}
+        c = self.manual()
+        self.assertEqual([m["body"]["offset"] for m in self.robot.requests
+                          if m["op"] == "motion.joints"], [0, 1])
+        c.head(120, 450)
+        wait_until(lambda: not c.pending)
+        sent = [m for m in self.robot.requests if m["op"] == "motion.servos"]
+        self.assertEqual(sent[-1]["body"], {4: 120, 9: 450, "frames": 10})
+        self.controller.disconnectRobot()
+        wait_until(lambda: not c.owns)
+        self.assertFalse(c.headUi["canSend"])
+        self.robot.servo_units = {"pan": 0, "tilt": 25}
+        self.connect()
+        c.acquire()
+        wait_until(lambda: c.owns and not c.pending and bool(c.head_joints))
+        c.enterManual()
+        wait_until(lambda: c.view["manual"] and not c.pending)
+        c.head(0, 0)
+        wait_until(lambda: not c.pending)
+        sent = [m for m in self.robot.requests if m["op"] == "motion.servos"]
+        self.assertEqual(sent[-1]["body"], {0: 0, 25: 0, "frames": 10})
+        self.assertEqual([m["body"]["offset"] for m in self.robot.requests
+                          if m["op"] == "motion.joints"], [0, 1, 0, 1])
+
+    def test_head_stays_disabled_until_last_catalog_page(self):
+        c = self.manual()
+        c.joints = {}
+        c.head_joints = {}
+        c.joints_offset = 0
+        pan = dict(unit=4, name="head_rotate", units="zubr", min=-100, max=100)
+        tilt = dict(unit=9, name="head_tilt", units="zubr", min=-100, max=100)
+        c._receive_joints(dict(items=[pan], next_offset=1, total=2), "joints:0")
+        before = len(self.robot.requests)
+        c.head(0, 0)
+        self.assertFalse(c.headUi["canSend"])
+        self.assertEqual(len(self.robot.requests), before)
+        c._receive_joints(dict(items=[tilt], next_offset=None, total=2), "joints:1")
+        self.assertTrue(c.headUi["canSend"])
 
     def test_head_draft_is_not_applied_by_arrows_or_axis_reset(self):
         c = self.manual()
@@ -225,15 +267,15 @@ class ControlTests(unittest.TestCase):
         c.setHeadUi(1500, -1000)
         c.nudgeHead("up")
         wait_until(lambda: not c.pending)
-        request = [m for m in self.robot.requests if m["op"] == "motion.head"][-1]
-        self.assertEqual(request["body"], {"tilt": -250, "frames": 10})
-        self.assertEqual(self.robot.head, {"pan": 300, "tilt": -250})
+        request = [m for m in self.robot.requests if m["op"] == "motion.servos"][-1]
+        self.assertEqual(request["body"], {25: -750, "frames": 10})
+        self.assertEqual(c.head_target, {"pan": 300, "tilt": -750})
         c.setHeadUi(-1500, -2000)
         c.resetHeadAxis("pan")
         wait_until(lambda: not c.pending)
-        self.assertEqual(self.robot.head, {"pan": 0, "tilt": -250})
-        request = [m for m in self.robot.requests if m["op"] == "motion.head"][-1]
-        self.assertNotIn("tilt", request["body"])
+        self.assertEqual(c.head_target, {"pan": 0, "tilt": -750})
+        request = [m for m in self.robot.requests if m["op"] == "motion.servos"][-1]
+        self.assertEqual(request["body"], {0: 0, "frames": 10})
         c.setHeadUi(1000, -2000)
         c.resetHeadAxis("tilt")
         wait_until(lambda: not c.pending)
@@ -242,10 +284,10 @@ class ControlTests(unittest.TestCase):
     def test_head_snapshot_keeps_draft_and_rejects_stale_state(self):
         c = self.manual()
         c.job_timer.stop()
-        c.setHeadUi(1200, -1800)
+        c.setHeadUi(1200, 1800)
         c.refreshHead()
         wait_until(lambda: not c.head_sync)
-        self.assertEqual((c.pan, c.tilt), (1200, -1800))
+        self.assertEqual((c.pan, c.tilt), (1200, 1800))
         self.assertTrue(c.head_dirty)
         self.assertEqual(c.head_target, {"pan": 0, "tilt": 0})
         c.head(300, -500)
@@ -273,8 +315,9 @@ class ControlTests(unittest.TestCase):
             wait_until(lambda: not c.moving)
             self.assertFalse(c.headUi['known'])
             c.refreshHead()
-            wait_until(lambda: c.head_target == target and c.headUi["canNudge"])
-            self.assertEqual((c.pan, c.tilt), (target["pan"], target["tilt"]))
+            native = {"pan": 0, "tilt": 2304 if name == "head_field" else 0}
+            wait_until(lambda: c.head_target == native and c.headUi["canNudge"])
+            self.assertEqual((c.pan, c.tilt), (native["pan"], native["tilt"]))
         old_context = f"head-state:{c.head_revision}"
         self.controller.disconnectRobot()
         wait_until(lambda: not c.owns)
@@ -289,8 +332,8 @@ class ControlTests(unittest.TestCase):
         wait_until(lambda: c.view['manual'] and not c.pending)
         self.assertFalse(c.headUi['known'])
         c.refreshHead()
-        wait_until(lambda: c.head_target == self.robot.head)
-        self.assertEqual((c.pan, c.tilt), (-300, -900))
+        wait_until(lambda: c.head_target == {"pan": -460, "tilt": 1382})
+        self.assertEqual((c.pan, c.tilt), (-460, 1382))
 
 
 class ScalarTests(unittest.TestCase):

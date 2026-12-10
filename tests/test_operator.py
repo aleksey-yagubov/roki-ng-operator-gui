@@ -64,7 +64,7 @@ class OperatorTests(unittest.TestCase):
         self.connect()
         wait_until(lambda: any(m["op"] == "session.heartbeat" for m in self.robot.requests))
         self.assertEqual({m["op"] for m in self.robot.requests},
-                         {"hello", "log.subscribe", "session.heartbeat", "data.subscribe"})
+                         {"hello", "log.subscribe", "session.heartbeat", "data.subscribe", "motion.joints"})
         self.assertEqual([m["body"] for m in self.robot.requests if m["op"] == "data.subscribe"],
                          [{"topic": "body.power", "rate_hz": 1}])
         self.assertEqual(self.controller.transport.operator_address,
@@ -111,7 +111,7 @@ class OperatorTests(unittest.TestCase):
         c.saveParameter('motion.kick_type', 'invalid')
         QTest.qWait(50)
         self.assertEqual(len([m for m in self.robot.requests if m['op'] == 'params.set']), before)
-        self.assertFalse(any(m['op'].startswith('motion.') or m['op'] == 'test.start'
+        self.assertFalse(any((m['op'].startswith('motion.') and m['op'] != 'motion.joints') or m['op'] == 'test.start'
                              for m in self.robot.requests))
 
     def test_rtt_and_video_responses_do_not_invalidate_unrelated_panels(self):

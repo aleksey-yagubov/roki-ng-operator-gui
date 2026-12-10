@@ -143,7 +143,7 @@ ScrollView {
                     Layout.preferredWidth: 170
                     Layout.fillWidth: true
                     Label { text: controls.headUi.known ? "Цель: " + controls.headUi.targetPan + " / " + controls.headUi.targetTilt + " ticks" : "Цель головы неизвестна" }
-                    Label { text: controls.headUi.dirty ? "Черновик: нажмите Apply" : "Заданные ticks, не измеренная позиция" }
+                    Label { text: controls.headUi.dirty ? "Черновик: нажмите Apply" : "Заданные Zubr ticks, не измеренная позиция" }
                     Button {
                         objectName: "headRefreshTarget"
                         text: "Запросить цель головы"
@@ -153,9 +153,9 @@ ScrollView {
                         ToolTip.text: "Разовый запрос заданных pan/tilt, не измеренных углов серв. Автоматического опроса нет."
                     }
                     Label { text: "Pan: " + controls.headUi.pan }
-                    Slider { objectName: "headPan"; Layout.fillWidth: true; from: -2666; to: 2666; stepSize: 1; value: controls.headUi.pan; onMoved: controls.setHeadUi(Math.round(value), controls.headUi.tilt) }
+                    Slider { objectName: "headPan"; Layout.fillWidth: true; from: controls.headUi.panMin; to: controls.headUi.panMax; stepSize: 1; value: controls.headUi.pan; onMoved: controls.setHeadUi(Math.round(value), controls.headUi.tilt) }
                     Label { text: "Tilt: " + controls.headUi.tilt }
-                    Slider { objectName: "headTilt"; Layout.fillWidth: true; from: -2600; to: 950; stepSize: 1; value: controls.headUi.tilt; onMoved: controls.setHeadUi(controls.headUi.pan, Math.round(value)) }
+                    Slider { objectName: "headTilt"; Layout.fillWidth: true; from: controls.headUi.tiltMin; to: controls.headUi.tiltMax; stepSize: 1; value: controls.headUi.tilt; onMoved: controls.setHeadUi(controls.headUi.pan, Math.round(value)) }
                     RowLayout {
                         Button { objectName: "headApply"; text: "Apply"; enabled: controls.headUi.canSend; onClicked: controls.head(controls.headUi.pan, controls.headUi.tilt) }
                         Button { text: "Field"; enabled: controls.view.ready; onClicked: controls.pose("head_field") }

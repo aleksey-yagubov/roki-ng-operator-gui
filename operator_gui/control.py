@@ -67,6 +67,9 @@ class Control(QObject):
         self.head_sync = ""
         self.head_since = time.monotonic()
         self.head_step = 250
+        self.joints = {}
+        self.head_joints = {}
+        self.joints_offset = None
         self.keyboard = False
         self.held = set()
         self.speed = 0.5
@@ -86,6 +89,51 @@ class Control(QObject):
         self.job_timer.start()
         self.changed.connect(self.headChanged.emit)
         self.barrierIssued.connect(self._invalidate_head)
+        if self.session.connected:
+            self._request_joints()
+
+    def _request_joints(self, offset=0):
+        self.joints_offset = offset
+        self.session.request("motion.joints", {"offset": offset, "limit": 8}, f"joints:{offset}")
+
+    def _receive_joints(self, result, context):
+        if self.joints_offset is None or context != f"joints:{self.joints_offset}":
+            return
+        try:
+            items = result["items"]
+            if not isinstance(items, list) or not items:
+                raise ValueError("Пустой каталог серв")
+            for item in items:
+                unit = item["unit"]
+                if type(unit) is not int or not 0 <= unit < 30 or unit in self.joints:
+                    raise ValueError("Неверный или повторный unit в каталоге серв")
+                if item["name"] is not None and (
+                        not isinstance(item["name"], str) or item.get("units") != "zubr"
+                        or type(item.get("min")) is not int or type(item.get("max")) is not int
+                        or item["min"] > item["max"]):
+                    raise ValueError("Неверное описание сервы")
+                self.joints[unit] = item
+            next_offset = result["next_offset"]
+            if next_offset is not None:
+                if type(next_offset) is not int or next_offset != self.joints_offset + len(items):
+                    raise ValueError("Неверная пагинация каталога серв")
+                self._request_joints(next_offset)
+                return
+            if len(self.joints) != result["total"]:
+                raise ValueError("Неполный каталог серв")
+            head = {}
+            for axis, name in (("pan", "head_rotate"), ("tilt", "head_tilt")):
+                found = [j for j in self.joints.values() if j["name"] == name]
+                if len(found) != 1:
+                    raise ValueError("В модели не определены сервы головы")
+                head[axis] = found[0]
+            self.head_joints = head
+            self.joints_offset = None
+            self.headChanged.emit()
+        except (KeyError, TypeError, ValueError) as exc:
+            self.joints_offset = None
+            self.head_joints = {}
+            self.reject(f"Каталог серв недоступен: {exc}")
 
     @property
     def owns(self):
@@ -162,7 +210,7 @@ class Control(QObject):
             self.reject("Команда не отправлена: нет управления, неверный режим или движение занято")
             return False
         self.pending = op
-        if op == "motion.head":
+        if op == "motion.servos":
             self.head_sent_edit = self.head_edit
             self.head_revision += 1
             self.head_sync = ""
@@ -212,14 +260,30 @@ class Control(QObject):
 
     @Slot(int, int)
     def head(self, pan, tilt):
-        if -2666 <= pan <= 2666 and -2600 <= tilt <= 950:
-            self.command("motion.head", {"pan": pan, "tilt": tilt, "frames": 10}, job=False)
+        self._send_head({"pan": pan, "tilt": tilt})
+
+    def _send_head(self, axes):
+        if not self.head_joints:
+            self.reject("Сначала требуется каталог серв робота")
+            return
+        values = {"frames": 10}
+        for axis, value in axes.items():
+            joint = self.head_joints[axis]
+            if type(value) is not int or not joint["min"] <= value <= joint["max"]:
+                self.reject("Цель головы вне пределов модели")
+                return
+            values[joint["unit"]] = value
+        self.command("motion.servos", values, job=False)
 
     @Property("QVariantMap", notify=headChanged)
     def headUi(self):
-        allowed = (self.owns and self.mode == "MANUAL" and not self.pending and not self.uncertain
-                   and (not self.moving or self.job.get("operation") in ("motion.drive", "test.start")))
+        allowed = (bool(self.head_joints) and self.owns and self.mode == "MANUAL" and not self.pending and not self.uncertain
+                   and (not self.moving or self.job.get("operation") == "motion.drive"))
         return dict(pan=self.pan, tilt=self.tilt, step=self.head_step,
+                    panMin=self.head_joints.get("pan", {}).get("min", 0),
+                    panMax=self.head_joints.get("pan", {}).get("max", 0),
+                    tiltMin=self.head_joints.get("tilt", {}).get("min", 0),
+                    tiltMax=self.head_joints.get("tilt", {}).get("max", 0),
                     known=self.head_target is not None, dirty=self.head_dirty,
                     canSend=allowed, canNudge=allowed and self.head_target is not None,
                     targetPan=self.head_target["pan"] if self.head_target else None,
@@ -235,9 +299,9 @@ class Control(QObject):
         self.headChanged.emit()
 
     def _head_target(self, target, *, update_draft):
-        if not isinstance(target, dict) or not all(
-                type(target.get(axis)) is int and low <= target[axis] <= high
-                for axis, low, high in (("pan", -2666, 2666), ("tilt", -2600, 950))):
+        if not self.head_joints or not isinstance(target, dict) or not all(
+                type(target.get(axis)) is int and joint["min"] <= target[axis] <= joint["max"]
+                for axis, joint in self.head_joints.items()):
             return
         self.head_target = {axis: target[axis] for axis in ("pan", "tilt")}
         if update_draft:
@@ -247,7 +311,7 @@ class Control(QObject):
 
     @Slot()
     def refreshHead(self):
-        if not self.owns or self.mode != "MANUAL" or self.pending or self.head_sync:
+        if not self.head_joints or not self.owns or self.mode != "MANUAL" or self.pending or self.head_sync:
             return
         self.head_sync = f"head-state:{self.head_revision}"
         self.head_requested_at = time.monotonic()
@@ -256,12 +320,14 @@ class Control(QObject):
     @Slot(str)
     def resetHeadAxis(self, axis):
         if axis in ("pan", "tilt"):
-            self.command("motion.head", {axis: 0, "frames": 10}, job=False)
+            self._send_head({axis: 0})
 
     @Slot(int, int)
     def setHeadUi(self, pan, tilt):
-        self.pan = max(-2666, min(2666, pan))
-        self.tilt = max(-2600, min(950, tilt))
+        if not self.head_joints:
+            return
+        self.pan = self._clamp_head("pan", pan)
+        self.tilt = self._clamp_head("tilt", tilt)
         self.head_edit += 1
         self.head_dirty = True
         self.headChanged.emit()
@@ -276,16 +342,21 @@ class Control(QObject):
         if not self.headUi["canNudge"]:
             self.reject("Голова занята или её заданная позиция ещё не получена")
             return
-        values = {"frames": 10}
+        values = {}
         if pan:
-            values["pan"] = max(-2666, min(2666, self.head_target["pan"] + pan))
+            values["pan"] = self._clamp_head("pan", self.head_target["pan"] + pan)
         if tilt:
-            values["tilt"] = max(-2600, min(950, self.head_target["tilt"] + tilt))
-        self.command("motion.head", values, job=False)
+            values["tilt"] = self._clamp_head("tilt", self.head_target["tilt"] + tilt)
+        if values:
+            self._send_head(values)
+
+    def _clamp_head(self, axis, value):
+        joint = self.head_joints[axis]
+        return max(joint["min"], min(joint["max"], value))
 
     @Slot(str)
     def nudgeHead(self, direction):
-        axes = {"up": (0, 1), "down": (0, -1), "left": (1, 0), "right": (-1, 0)}
+        axes = {"up": (0, -1), "down": (0, 1), "left": (1, 0), "right": (-1, 0)}
         if direction in axes:
             pan, tilt = axes[direction]
             self.adjustHead(pan * self.head_step, tilt * self.head_step)
@@ -417,6 +488,11 @@ class Control(QObject):
         if self._connected == self.session.connected:
             return
         self._connected = self.session.connected
+        self.joints = {}
+        self.head_joints = {}
+        self.joints_offset = None
+        if self.session.connected:
+            self._request_joints()
         if not self.session.connected:
             self._invalidate_head()
             self._owned = False
@@ -431,6 +507,9 @@ class Control(QObject):
 
     @Slot(str, object, str)
     def _response(self, op, result, context):
+        if op == "motion.joints" and context.startswith("joints:"):
+            self._receive_joints(result, context)
+            return
         if context.startswith("head-state:"):
             if context != self.head_sync:
                 return
@@ -441,14 +520,19 @@ class Control(QObject):
             if (result.get("topic") == "motion.state" and result.get("valid") is True
                     and isinstance(age, (int, float)) and 0 <= age <= 1500
                     and age <= (self.head_requested_at - self.head_since) * 1000):
-                self._head_target(result.get("data", {}).get("head"), update_draft=not self.head_dirty)
+                head = result.get("data", {}).get("head", {})
+                # motion.state retains internal Kondo targets; the editor uses native Zubr units.
+                if all(type(head.get(axis)) is int for axis in ("pan", "tilt")):
+                    self._head_target({"pan": math.trunc(head["pan"] * 1536 / 1000),
+                                       "tilt": -math.trunc(head["tilt"] * 1536 / 1000)},
+                                      update_draft=not self.head_dirty)
             elif result.get("valid") is not True or not isinstance(age, (int, float)) or not 0 <= age <= 1500:
                 self.head_target = None
                 self.headChanged.emit()
             return
         relevant = op in ("control.acquire", "control.release", "session.heartbeat", "mode.set",
                           "system.status", "game.start", "game.stop", "game.status", "game.pause",
-                          "game.resume", "game.pickup", "motion.head",
+                          "game.resume", "game.pickup", "motion.servos",
                           "job.status", "motion.stop_hard")
         if not relevant and op != self.pending and not (result.get("job_id") and result.get("accepted")):
             return
@@ -492,9 +576,14 @@ class Control(QObject):
                 self.stopInput()
             if op == "game.stop":
                 self.uncertain = False
-        elif op == "motion.head":
+        elif op == "motion.servos":
             self.head_since = time.monotonic()
-            self._head_target(result.get("target"), update_draft=self.head_edit == self.head_sent_edit)
+            target = dict(self.head_target or {})
+            targets = result.get("targets", {})
+            for axis, joint in self.head_joints.items():
+                if joint["unit"] in targets:
+                    target[axis] = targets[joint["unit"]]
+            self._head_target(target, update_draft=self.head_edit == self.head_sent_edit)
         elif op == "job.status":
             self.poll_pending = False
             if result.get("job_id") == self.job.get("job_id"):
@@ -532,6 +621,11 @@ class Control(QObject):
 
     @Slot(str, str, str)
     def _failed(self, op, message, context):
+        if op == "motion.joints" and context == f"joints:{self.joints_offset}":
+            self.joints_offset = None
+            self.head_joints = {}
+            self.reject("Не удалось получить каталог серв: " + message)
+            return
         if context.startswith("head-state:"):
             if context == self.head_sync:
                 self.head_sync = ""
@@ -539,7 +633,7 @@ class Control(QObject):
                 self.headChanged.emit()
             return
         if op == self.pending:
-            if op == "motion.head":
+            if op == "motion.servos":
                 self._invalidate_head()
             self.pending = ""
             self.error = message

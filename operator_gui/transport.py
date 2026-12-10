@@ -23,10 +23,19 @@ def envelope(kind, op, body, ident):
     return packet
 
 
+def unique_map(pairs):
+    result = {}
+    for key, value in pairs:
+        if type(key) not in (str, int) or key in result:
+            raise ValueError("Invalid or duplicate map key")
+        result[key] = value
+    return result
+
+
 def decode(data):
     if len(data) > LIMIT:
         raise ValueError("Datagram exceeds 1400 bytes")
-    value = msgpack.unpackb(data, raw=False, strict_map_key=True, max_array_len=256,
+    value = msgpack.unpackb(data, raw=False, strict_map_key=False, object_pairs_hook=unique_map, max_array_len=256,
                            max_map_len=128, max_str_len=LIMIT, max_bin_len=LIMIT,
                            max_ext_len=0)
     if not isinstance(value, dict):

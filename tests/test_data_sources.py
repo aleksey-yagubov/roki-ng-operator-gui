@@ -34,7 +34,8 @@ class DataSourcesTests(unittest.TestCase):
         self.assertEqual(data.wanted, {"body.power"})
         self.assertIsNone(self.robot.owner)
         self.assertEqual(self.robot.mode, "GAME")
-        self.assertFalse(any(m["op"].startswith(("videostream.", "camera.", "motion.")) for m in self.robot.requests))
+        self.assertFalse(any(m["op"].startswith(("videostream.", "camera.", "motion."))
+                             and m["op"] != "motion.joints" for m in self.robot.requests))
 
     def test_subscription_gaps_rate_update_and_unsubscribe(self):
         data = self.sources()
@@ -133,7 +134,7 @@ class DataSourcesTests(unittest.TestCase):
         self.assertIn("3253", data.power["details"])
         self.assertIsNone(self.robot.owner)
         self.assertEqual({m["op"] for m in self.robot.requests} - {"session.heartbeat"},
-                         {"hello", "log.subscribe", "data.subscribe"})
+                         {"hello", "log.subscribe", "data.subscribe", "motion.joints"})
 
     def test_power_expiry_includes_robot_age_without_next_packet(self):
         self.connect()

@@ -192,7 +192,7 @@ class GameTests(unittest.TestCase):
         ops = [m['op'] for m in self.robot.requests]
         self.assertNotIn('mode.set', ops)
         self.assertNotIn('game.start', ops)
-        self.assertFalse(any(op.startswith('motion.') for op in ops))
+        self.assertFalse(any(op.startswith('motion.') and op != 'motion.joints' for op in ops))
 
     def test_pause_resume_pickup_and_reentry_share_current_contract(self):
         self.manual()
